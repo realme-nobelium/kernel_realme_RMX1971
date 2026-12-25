@@ -13,4 +13,8 @@ source "drivers/soc/ti/Kconfig"
 source "drivers/soc/ux500/Kconfig"
 source "drivers/soc/versatile/Kconfig"
 
+if MACH_REALME_RMX1971
+source "drivers/soc/oplus/Kconfig"
+endif
+
 endmenu
