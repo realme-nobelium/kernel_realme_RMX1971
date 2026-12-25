@@ -1,0 +1,86 @@
+/* Copyright (c) 2018, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+&soc {
+	oplus_sensor {
+		compatible = "oplus,sensor-devinfo";
+		als-row-coe = <540>;
+		gsensor@0 {
+			sensor-name = <0x04>;
+			sensor-direction = <3>;
+			sensor-index = <0>;
+			sensor-type = <0>;
+		};
+		gsensor@1 {
+			sensor-name = <0x02>;
+			sensor-direction = <7>;
+			sensor-index = <1>;
+			sensor-type = <0>;
+		};
+		gsensor@2 {
+			sensor-name = <0x01>;
+			sensor-direction = <6>;
+			sensor-index = <2>;
+			sensor-type = <0>;
+		};
+		msensor@0 {
+			sensor-name = <0x01>;
+			sensor-direction = <6>;
+			sensor-index = <0>;
+			sensor-type = <2>;
+			parameter-number = <18>;
+			soft-mag-parameter = <1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0>;
+		};
+		msensor@1 {
+			sensor-name = <0x02>;
+			sensor-direction = <0>;
+			sensor-index = <1>;
+			sensor-type = <2>;
+			parameter-number = <18>;
+			soft-mag-parameter = <1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0>;
+		};
+		pickup_detect {
+			sensor-type = <0>;
+			is-virtual-sensor;
+			is-need-prox = <1>;
+			prox-type = <1>;
+		};
+		lux_aod {
+			sensor-type = <1>;
+			is-virtual-sensor;
+			thrd-low = <12>;
+			thrd-high = <50>;
+			als-type = <1>;
+		};
+		fp_display {
+			sensor-type = <3>;
+			is-virtual-sensor;
+			prox-type = <1>;
+		};
+		free_fall {
+			sensor-type = <4>;
+			is-virtual-sensor;
+		};
+		tp_gesture {
+			sensor-type = <2>;
+			is-virtual-sensor;
+		};
+		camera_protect {
+			sensor-type = <5>;
+			is-virtual-sensor;
+			layout_offset_x = <65362>;
+			layout_offset_y = <474>;
+			init_pin = <17>;
+			is_chip_pin = <0>;
+		};
+	};
+};
