@@ -153,10 +153,12 @@
 			   "msm-ext-disp-audio-codec-rx";
 
 	qcom,wsa-max-devs = <2>;
+#ifndef RMX1971_BOARD_DTS
 	qcom,wsa-devs = <&wsa881x_211_en>, <&wsa881x_212_en>,
 			<&wsa881x_213_en>, <&wsa881x_214_en>;
 	qcom,wsa-aux-dev-prefix = "SpkrLeft", "SpkrRight",
 				  "SpkrLeft", "SpkrRight";
+#endif
 };
 
 &soc {
