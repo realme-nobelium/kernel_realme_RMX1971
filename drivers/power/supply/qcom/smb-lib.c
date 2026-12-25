@@ -1,43 +1,52 @@
 /* Copyright (c) 2016-2019 The Linux Foundation. All rights reserved.
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * Merged with OPPO charger changes; see git history.
  */
 
-#include <linux/device.h>
-#include <linux/regmap.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
-#include <linux/iio/consumer.h>
+#include <linux/device.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/power_supply.h>
-#include <linux/regulator/driver.h>
+#include <linux/of.h>
+#include <linux/of_irq.h>
+#include <linux/log2.h>
 #include <linux/qpnp/qpnp-revid.h>
-#include <linux/irq.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/of_regulator.h>
+#include <linux/regulator/machine.h>
 #include <linux/pmic-voter.h>
 #include "smb-lib.h"
 #include "smb-reg.h"
+#include "storm-watch.h"
 #include "battery.h"
 #include "step-chg-jeita.h"
-#include "storm-watch.h"
 
-#define smblib_err(chg, fmt, ...)		\
-	pr_err("%s: %s: " fmt, chg->name,	\
-		__func__, ##__VA_ARGS__)	\
+#ifdef VENDOR_EDIT
+#include <linux/gpio.h>
+#include <linux/of_gpio.h>
+#include <linux/rtc.h>
+#include <linux/proc_fs.h>
+#include <linux/iio/consumer.h>
+#include <linux/kthread.h>
 
-#define smblib_dbg(chg, reason, fmt, ...)			\
-	do {							\
-		if (*chg->debug_mask & (reason))		\
-			pr_info("%s: %s: " fmt, chg->name,	\
-				__func__, ##__VA_ARGS__);	\
-		else						\
-			pr_debug("%s: %s: " fmt, chg->name,	\
-				__func__, ##__VA_ARGS__);	\
-	} while (0)
+#include <soc/oppo/boot_mode.h>
+#include <soc/oppo/device_info.h>
+#include <soc/oplus/system/oppo_project.h>
+
+#include "../../oplus/oplus_charger.h"
+#include "../../oplus/oplus_gauge.h"
+#include "../../oplus/oplus_vooc.h"
+#include "../../oplus/oplus_short.h"
+#include "../../oplus/charger_ic/oplus_short_ic.h"
+
+#include "../../oplus/oplus_adapter.h"
+#include "../../oplus/charger_ic/oplus_bq25882.h"
+#include "../../oplus/gauge_ic/oplus_bq27541.h"
+static int oplus_otg_get_power_role(void);
+#endif
 
 static bool is_secure(struct smb_charger *chg, int addr)
 {
@@ -249,7 +258,11 @@ static const struct apsd_result const smblib_apsd_results[] = {
 	[FLOAT] = {
 		.name	= "FLOAT",
 		.bit	= FLOAT_CHARGER_BIT,
+#ifndef VENDOR_EDIT
 		.pst	= POWER_SUPPLY_TYPE_USB_FLOAT
+#else
+		.pst	= POWER_SUPPLY_TYPE_USB_DCP
+#endif
 	},
 	[HVDCP2] = {
 		.name	= "HVDCP2",
@@ -294,8 +307,13 @@ static const struct apsd_result *smblib_get_apsd_result(struct smb_charger *chg)
 
 	if (apsd_stat & QC_CHARGER_BIT) {
 		/* since its a qc_charger, either return HVDCP3 or HVDCP2 */
+#ifndef VENDOR_EDIT
 		if (result != &smblib_apsd_results[HVDCP3])
 			result = &smblib_apsd_results[HVDCP2];
+#else
+		if (result != &smblib_apsd_results[HVDCP3] && result->bit == (DCP_CHARGER_BIT | QC_2P0_BIT))
+			result = &smblib_apsd_results[HVDCP2];
+#endif
 	}
 
 	return result;
@@ -389,6 +407,10 @@ int smblib_set_charge_param(struct smb_charger *chg,
 
 	return rc;
 }
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/07/10,Add for charging_bsp */
+int usb_status = 0;
+#endif /* VENDOR_EDIT */
 
 int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
 {
@@ -401,7 +423,11 @@ int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
 			chg->usb_icl_change_irq_enabled = false;
 		}
 	}
-
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/07/10,Add for charging_bsp */
+	if(usb_status)
+		suspend = true;
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
 	rc = smblib_masked_write(chg, USBIN_CMD_IL_REG, USBIN_SUSPEND_BIT,
 				 suspend ? USBIN_SUSPEND_BIT : 0);
 	if (rc < 0)
@@ -435,7 +461,13 @@ static int smblib_set_adapter_allowance(struct smb_charger *chg,
 					u8 allowed_voltage)
 {
 	int rc = 0;
-
+	u8 val;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/* wangsen@BSP.CHG.Basic,charger 2020/01/17,modify PD adapter to 5V */
+	rc = smblib_read(chg, USBIN_ADAPTER_ALLOW_CFG_REG, &val);
+	smblib_err(chg, "USBIN_ADAPTER_ALLOW_CFG_REG before=0x%02x, only support 5V\n", val);
+	allowed_voltage = USBIN_ADAPTER_ALLOW_5V;
+#else
 	/* PM660 only support max. 9V */
 	if (chg->smb_version == PM660_SUBTYPE) {
 		switch (allowed_voltage) {
@@ -452,17 +484,15 @@ static int smblib_set_adapter_allowance(struct smb_charger *chg,
 			break;
 		}
 	}
-
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 	rc = smblib_write(chg, USBIN_ADAPTER_ALLOW_CFG_REG, allowed_voltage);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't write 0x%02x to USBIN_ADAPTER_ALLOW_CFG rc=%d\n",
 			allowed_voltage, rc);
 		return rc;
 	}
-
 	return rc;
 }
-
 #define MICRO_5V	5000000
 #define MICRO_9V	9000000
 #define MICRO_12V	12000000
@@ -506,43 +536,6 @@ static int smblib_set_usb_pd_allowed_voltage(struct smb_charger *chg,
 /********************
  * HELPER FUNCTIONS *
  ********************/
-
-int smblib_force_ufp(struct smb_charger *chg)
-{
-	int rc;
-
-	/* force FSM in IDLE state */
-	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-			TYPEC_DISABLE_CMD_BIT, TYPEC_DISABLE_CMD_BIT);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't put FSM in idle rc=%d\n", rc);
-		return rc;
-	}
-
-	/* wait for FSM to enter idle state */
-	msleep(200);
-
-	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-			VCONN_EN_VALUE_BIT | UFP_EN_CMD_BIT, UFP_EN_CMD_BIT);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't force UFP mode rc=%d\n", rc);
-		return rc;
-	}
-
-	/* wait for mode change before enabling FSM */
-	usleep_range(10000, 11000);
-
-	/* release FSM from idle state */
-	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-			TYPEC_DISABLE_CMD_BIT, 0);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't release FSM from idle rc=%d\n", rc);
-		return rc;
-	}
-
-	return 0;
-}
-
 static int smblib_request_dpdm(struct smb_charger *chg, bool enable)
 {
 	int rc = 0;
@@ -606,7 +599,7 @@ static void smblib_rerun_apsd(struct smb_charger *chg)
 		smblib_err(chg, "Couldn't re-run APSD rc=%d\n", rc);
 }
 
-static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
+const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 {
 	const struct apsd_result *apsd_result = smblib_get_apsd_result(chg);
 
@@ -618,9 +611,17 @@ static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 		 * Update real charger type only if its not FLOAT
 		 * detected as as SDP
 		 */
+#ifndef VENDOR_EDIT
 		if (!(apsd_result->pst == POWER_SUPPLY_TYPE_USB_FLOAT &&
 			chg->real_charger_type == POWER_SUPPLY_TYPE_USB))
 		chg->real_charger_type = apsd_result->pst;
+#else
+		if (!(apsd_result->pst == POWER_SUPPLY_TYPE_USB_FLOAT &&
+				chg->real_charger_type == POWER_SUPPLY_TYPE_USB)) {
+			chg->real_charger_type = apsd_result->pst;
+			chg->usb_psy_desc.type = apsd_result->pst;
+		}
+#endif
 	}
 
 	smblib_dbg(chg, PR_MISC, "APSD=%s PD=%d\n",
@@ -791,6 +792,10 @@ void smblib_suspend_on_debug_battery(struct smb_charger *chg)
 
 int smblib_rerun_apsd_if_required(struct smb_charger *chg)
 {
+#ifdef VENDOR_EDIT
+	const struct apsd_result *apsd_result;
+#endif
+
 	union power_supply_propval val;
 	int rc;
 
@@ -802,6 +807,15 @@ int smblib_rerun_apsd_if_required(struct smb_charger *chg)
 
 	if (!val.intval)
 		return 0;
+	
+#ifdef VENDOR_EDIT
+	apsd_result = smblib_get_apsd_result(chg);
+	if ((apsd_result->pst != POWER_SUPPLY_TYPE_UNKNOWN)
+		&& (apsd_result->pst != POWER_SUPPLY_TYPE_USB)
+		&& (apsd_result->pst != POWER_SUPPLY_TYPE_USB_CDP))
+		/* if type is not usb or unknown no need to rerun apsd */
+		return 0;
+#endif
 
 	rc = smblib_request_dpdm(chg, true);
 	if (rc < 0)
@@ -899,6 +913,12 @@ static int set_sdp_current(struct smb_charger *chg, int icl_ua)
 		smblib_err(chg, "ICL %duA isn't supported for SDP\n", icl_ua);
 		return -EINVAL;
 	}
+#ifdef VENDOR_EDIT
+	if (icl_ua <= USBIN_150MA)
+		icl_options = 0;
+	else
+		icl_options = USB51_MODE_BIT;
+#endif
 
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB &&
 		apsd_result->pst == POWER_SUPPLY_TYPE_USB_FLOAT) {
@@ -968,7 +988,11 @@ int smblib_set_icl_current(struct smb_charger *chg, int icl_ua)
 			goto enable_icl_changed_interrupt;
 		}
 	} else {
+#ifdef VENDOR_EDIT
+		set_sdp_current(chg, 500000);
+#else
 		set_sdp_current(chg, 100000);
+#endif
 		rc = smblib_set_charge_param(chg, &chg->param.usb_icl, icl_ua);
 		if (rc < 0) {
 			smblib_err(chg, "Couldn't set HC ICL rc=%d\n", rc);
@@ -1161,11 +1185,6 @@ static int __smblib_set_prop_typec_power_role(struct smb_charger *chg,
 		return -EINVAL;
 	}
 
-	if (power_role != TYPEC_DISABLE_CMD_BIT) {
-		if (chg->ufp_only_mode)
-			power_role = UFP_EN_CMD_BIT;
-	}
-
 	if (chg->wa_flags & TYPEC_PBS_WA_BIT) {
 		if (power_role == UFP_EN_CMD_BIT) {
 			/* disable PBS workaround when forcing sink mode */
@@ -1185,7 +1204,7 @@ static int __smblib_set_prop_typec_power_role(struct smb_charger *chg,
 	}
 
 	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-				TYPEC_POWER_ROLE_CMD_MASK, power_role);
+				 TYPEC_POWER_ROLE_CMD_MASK, power_role);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't write 0x%02x to TYPE_C_INTRPT_ENB_SOFTWARE_CTRL rc=%d\n",
 			power_role, rc);
@@ -1295,6 +1314,9 @@ static int smblib_hvdcp_enable_vote_callback(struct votable *votable,
 	int rc;
 	u8 val = HVDCP_AUTH_ALG_EN_CFG_BIT | HVDCP_EN_BIT;
 	u8 stat;
+#ifdef VENDOR_EDIT
+	hvdcp_enable = 0;
+#endif
 
 	/* vote to enable/disable HW autonomous INOV */
 	vote(chg->hvdcp_hw_inov_dis_votable, client, !hvdcp_enable, 0);
@@ -1304,8 +1326,12 @@ static int smblib_hvdcp_enable_vote_callback(struct votable *votable,
 	 * This ensures only qc 2.0 detection runs but no vbus
 	 * negotiation happens.
 	 */
+#ifdef VENDOR_EDIT
+	val = 0;
+#else
 	if (!hvdcp_enable)
 		val = HVDCP_EN_BIT;
+#endif
 
 	rc = smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
 				 HVDCP_EN_BIT | HVDCP_AUTH_ALG_EN_CFG_BIT,
@@ -1474,7 +1500,7 @@ static int _smblib_vconn_regulator_enable(struct regulator_dev *rdev)
 	/*
 	 * When enabling VCONN using the command register the CC pin must be
 	 * selected. VCONN should be supplied to the inactive CC pin hence using
-	 * the opposite of the CC_ORIENTATION_BIT.
+	 * the oplussite of the CC_ORIENTATION_BIT.
 	 */
 	smblib_dbg(chg, PR_OTG, "enabling VCONN\n");
 	val = chg->typec_status[3] &
@@ -1554,7 +1580,11 @@ int smblib_vconn_regulator_is_enabled(struct regulator_dev *rdev)
 /*****************
  * OTG REGULATOR *
  *****************/
+ #ifdef VENDOR_EDIT
+#define MAX_RETRY		30
+#else
 #define MAX_RETRY		15
+#endif
 #define MIN_DELAY_US		2000
 #define MAX_DELAY_US		9000
 static int otg_current[] = {250000, 500000, 1000000, 1500000};
@@ -1562,6 +1592,7 @@ static int smblib_enable_otg_wa(struct smb_charger *chg)
 {
 	u8 stat;
 	int rc, i, retry_count = 0, min_delay = MIN_DELAY_US;
+	struct oplus_chg_chip *chip = g_oplus_chip;
 
 	for (i = 0; i < ARRAY_SIZE(otg_current); i++) {
 		smblib_dbg(chg, PR_OTG, "enabling OTG with %duA\n",
@@ -1572,8 +1603,18 @@ static int smblib_enable_otg_wa(struct smb_charger *chg)
 			smblib_err(chg, "Couldn't set otg limit rc=%d\n", rc);
 			return rc;
 		}
-
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+		if(chip->vbatt_num == 2)
+		{
+			rc = chip->chg_ops->otg_enable();
+		}
+		else
+		{
+			rc = smblib_write(chg, CMD_OTG_REG, OTG_EN_BIT);
+		}
+#else/*VENDOR_EDIT*/
 		rc = smblib_write(chg, CMD_OTG_REG, OTG_EN_BIT);
+#endif/*VENDOR_EDIT*/
 		if (rc < 0) {
 			smblib_err(chg, "Couldn't enable OTG rc=%d\n", rc);
 			return rc;
@@ -1609,7 +1650,18 @@ static int smblib_enable_otg_wa(struct smb_charger *chg)
 		if (retry_count >= MAX_RETRY) {
 			smblib_dbg(chg, PR_OTG, "OTG enable failed with %duA\n",
 								otg_current[i]);
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+			if(chip->vbatt_num == 2)
+			{
+				rc = chip->chg_ops->otg_disable();
+			}
+			else
+			{
+				rc = smblib_write(chg, CMD_OTG_REG, 0);
+			}
+#else/*VENDOR_EDIT*/
 			rc = smblib_write(chg, CMD_OTG_REG, 0);
+#endif/*VENDOR_EDIT*/
 			if (rc < 0) {
 				smblib_err(chg, "disable OTG rc=%d\n", rc);
 				goto out;
@@ -1627,7 +1679,18 @@ static int smblib_enable_otg_wa(struct smb_charger *chg)
 
 	return 0;
 out:
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+	if(chip->vbatt_num == 2)
+	{
+		chip->chg_ops->otg_disable();
+	}
+	else
+	{
+		smblib_write(chg, CMD_OTG_REG, 0);
+	}
+#else/*VENDOR_EDIT*/
 	smblib_write(chg, CMD_OTG_REG, 0);
+#endif/*VENDOR_EDIT*/
 	return rc;
 }
 
@@ -1635,6 +1698,7 @@ static int _smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc;
+	struct oplus_chg_chip *chip = g_oplus_chip;
 
 	smblib_dbg(chg, PR_OTG, "halt 1 in 8 mode\n");
 	rc = smblib_masked_write(chg, OTG_ENG_OTG_CFG_REG,
@@ -1653,7 +1717,18 @@ static int _smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 		if (rc < 0)
 			smblib_err(chg, "Couldn't enable OTG rc=%d\n", rc);
 	} else {
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+		if(chip->vbatt_num == 2)
+		{
+			rc = chip->chg_ops->otg_enable();
+		}
+		else
+		{
+			rc = smblib_write(chg, CMD_OTG_REG, OTG_EN_BIT);
+		}
+#else/*VENDOR_EDIT*/
 		rc = smblib_write(chg, CMD_OTG_REG, OTG_EN_BIT);
+#endif/*VENDOR_EDIT*/
 		if (rc < 0)
 			smblib_err(chg, "Couldn't enable OTG rc=%d\n", rc);
 	}
@@ -1695,6 +1770,7 @@ static int _smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 {
 	struct smb_charger *chg = rdev_get_drvdata(rdev);
 	int rc;
+	struct oplus_chg_chip *chip = g_oplus_chip;
 
 	if (chg->wa_flags & OTG_WA) {
 		/* set OTG current limit to minimum value */
@@ -1708,7 +1784,18 @@ static int _smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 	}
 
 	smblib_dbg(chg, PR_OTG, "disabling OTG\n");
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+	if(chip->vbatt_num == 2)
+	{
+		rc = chip->chg_ops->otg_disable();
+	}
+	else
+	{
+		rc = smblib_write(chg, CMD_OTG_REG, 0);
+	}
+#else/*VENDOR_EDIT*/
 	rc = smblib_write(chg, CMD_OTG_REG, 0);
+#endif/*VENDOR_EDIT*/
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't disable OTG regulator rc=%d\n", rc);
 		return rc;
@@ -2060,8 +2147,15 @@ int smblib_get_prop_from_bms(struct smb_charger *chg,
 {
 	int rc;
 
+#ifdef VENDOR_EDIT
+	if (!chg->bms_psy) {
+		val->intval = 50;
+		return 0;
+	}
+#else
 	if (!chg->bms_psy)
 		return -EINVAL;
+#endif
 
 	rc = power_supply_get_property(chg->bms_psy, psp, val);
 
@@ -2328,6 +2422,26 @@ int smblib_disable_hw_jeita(struct smb_charger *chg, bool disable)
 	/*
 	 * Disable h/w base JEITA compensation if s/w JEITA is enabled
 	 */
+//#ifdef VENDOR_EDIT
+/* Yichun.Chen  PSW.BSP.CHG  2019-03-28  disable jeita */
+	rc = smblib_read(chg, JEITA_EN_CFG_REG, &mask);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't read POWER_PATH_STATUS rc=%d\n",
+			rc);
+		return rc;
+	}
+	smblib_err(chg,"jeita reg 0x1090 = 0x%x\n", mask);
+
+	/* disable jeita */
+	rc = smblib_write(chg, JEITA_EN_CFG_REG, 0);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't read POWER_PATH_STATUS rc=%d\n",
+			rc);
+		return rc;
+	}
+
+	return 0;
+//#endif
 	mask = JEITA_EN_COLD_SL_FCV_BIT
 		| JEITA_EN_HOT_SL_FCV_BIT
 		| JEITA_EN_HOT_SL_CCC_BIT
@@ -2428,6 +2542,10 @@ int smblib_get_prop_usb_present(struct smb_charger *chg,
 	val->intval = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 	return 0;
 }
+#ifdef VENDOR_EDIT
+/*  when set USBIN_SUSPEND_BIT, use present instead of online */
+static bool usb_online_status = false;
+#endif
 
 int smblib_get_prop_usb_online(struct smb_charger *chg,
 			       union power_supply_propval *val)
@@ -2435,8 +2553,24 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 	int rc = 0;
 	u8 stat;
 
+#ifdef VENDOR_EDIT
+	if (usb_online_status == true) {
+		rc = smblib_read(chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
+		if (rc < 0) {
+			smblib_err(chg, "usb_online_status: Couldn't read USBIN_RT_STS rc=%d\n", rc);
+			return rc;
+		}
+
+		val->intval = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
+		return rc;
+	}
+#endif /*VENDOR_EDIT*/
+
 	if (get_client_vote_locked(chg->usb_icl_votable, USER_VOTER) == 0) {
 		val->intval = false;
+#ifdef VENDOR_EDIT
+		pr_debug("smblib_get_prop_usb_online false\n");
+#endif
 		return rc;
 	}
 
@@ -2758,7 +2892,11 @@ int smblib_get_prop_die_health(struct smb_charger *chg,
 
 #define SDP_CURRENT_UA			500000
 #define CDP_CURRENT_UA			1500000
+#ifndef VENDOR_EDIT
 #define DCP_CURRENT_UA			1500000
+#else
+#define DCP_CURRENT_UA			2000000
+#endif
 #define HVDCP_CURRENT_UA		3000000
 #define TYPEC_DEFAULT_CURRENT_UA	900000
 #define TYPEC_MEDIUM_CURRENT_UA		1500000
@@ -3387,7 +3525,11 @@ irqreturn_t smblib_handle_debug(int irq, void *data)
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
 
+#ifndef VENDOR_EDIT
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: %s\n", irq_data->name);
+#else
+	smblib_dbg(chg, PR_INTERRUPT, "IRQ: %s, DEBUG\n", irq_data->name);
+#endif
 	return IRQ_HANDLED;
 }
 
@@ -3564,6 +3706,10 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 
 	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 
+#ifdef VENDOR_EDIT
+	pr_debug("!!!!! smblib_usb_plugin_hard_reset_locked: [%d]\n", vbus_rising);
+#endif
+
 	if (vbus_rising) {
 		/* Remove FCC_STEPPER 1.5A init vote to allow FCC ramp up */
 		if (chg->fcc_stepper_enable)
@@ -3571,6 +3717,19 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 
 		smblib_cc2_sink_removal_exit(chg);
 	} else {
+	
+#ifdef VENDOR_EDIT
+		oplus_vooc_reset_fastchg_after_usbout();
+		if (oplus_vooc_get_fastchg_started() == false && g_oplus_chip) {
+			smbchg_set_chargerid_switch_val(0);
+			g_oplus_chip->chargerid_volt = 0;
+			g_oplus_chip->chargerid_volt_got = false;
+			g_oplus_chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
+			oplus_chg_wake_update_work();
+		}
+		chg->pre_current_ma = -1;
+#endif
+
 		/* Force 1500mA FCC on USB removal if fcc stepper is enabled */
 		if (chg->fcc_stepper_enable)
 			vote(chg->fcc_votable, FCC_STEPPER_VOTER,
@@ -3590,10 +3749,97 @@ void smblib_usb_plugin_hard_reset_locked(struct smb_charger *chg)
 			}
 		}
 	}
+#ifdef VENDOR_EDIT
+	if (vbus_rising) {
+		cancel_delayed_work_sync(&chg->chg_monitor_work);
+		schedule_delayed_work(&chg->chg_monitor_work, OPLUS_CHG_MONITOR_INTERVAL);
+		oplus_wake_up_usbtemp_thread();
+		cancel_delayed_work_sync(&chg->divider_set_work);
+		schedule_delayed_work(&chg->divider_set_work, 0);
+		schedule_work(&chg->dpdm_set_work);
+	} else {
+		fg_oplus_set_input_current = false;
+		cancel_delayed_work_sync(&chg->chg_monitor_work);
+		cancel_delayed_work_sync(&chg->divider_set_work);
+		schedule_delayed_work(&chg->divider_set_work, 0);
+	}
+#endif
+#ifdef VENDOR_EDIT
+	if (chg->fake_typec_insertion == true && !vbus_rising) {
+		pr_debug("!!! %s: fake typec unplug\n", __func__);
+		chg->fake_typec_insertion = false;
+		chg->typec_mode = POWER_SUPPLY_TYPEC_NONE;
+	}
+#endif
+
+#ifdef VENDOR_EDIT
+	if (vbus_rising) {
+		switch_usb_state(1);
+	} else {
+		switch_usb_state(0);
+	}
+#endif
 
 	power_supply_changed(chg->usb_psy);
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: usbin-plugin %s\n",
 					vbus_rising ? "attached" : "detached");
+}
+
+#define ARB_VBUS_UV_THRESHOLD 4300000
+#define ARB_IBUS_UA_THRESHOLD 100000
+#define ARB_DELAY_MS 10000
+static void smblib_arb_monitor_work(struct work_struct *work)
+{
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+						arb_monitor_work.work);
+	int rc = 0;
+	int ibus_current = 0, vbus_voltage = 0;
+	union power_supply_propval pval = {0, };
+
+	smblib_err(chg, "it's arb monitor work\n");
+
+	rc = power_supply_get_property(chg->usb_psy,
+					POWER_SUPPLY_PROP_INPUT_CURRENT_NOW,
+					&pval);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't get ibus current rc=%d\n", rc);
+		goto out;
+	} else {
+		ibus_current = pval.intval;
+	}
+
+	rc = power_supply_get_property(chg->usb_psy,
+					POWER_SUPPLY_PROP_VOLTAGE_NOW,
+					&pval);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't get vbus voltage rc=%d\n", rc);
+		goto out;
+	} else {
+		vbus_voltage = pval.intval;
+	}
+
+	smblib_err(chg, "it's arb monitor work, ibus_current:%d, vbus_voltage:%d\n",
+		ibus_current, vbus_voltage);
+	if (vbus_voltage < ARB_VBUS_UV_THRESHOLD && ibus_current < ARB_IBUS_UA_THRESHOLD) {
+		rc = vote(chg->usb_icl_votable, USER_VOTER, true, 0);
+		if (rc < 0) {
+			smblib_err(chg, "Couldn't vote to suspend USB rc=%d\n", rc);
+			goto out;
+		}
+
+		mdelay(100);
+
+		rc = vote(chg->usb_icl_votable, USER_VOTER, false, 0);
+		if (rc < 0) {
+			smblib_err(chg, "Couldn't vote to resume USB rc=%d\n", rc);
+			goto out;
+		}
+	}
+
+	schedule_delayed_work(&chg->arb_monitor_work, msecs_to_jiffies(ARB_DELAY_MS));
+	return;
+out:
+	smblib_err(chg, "stop monitor arb.\n");
 }
 
 #define PL_DELAY_MS			30000
@@ -3615,16 +3861,32 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 	smblib_set_opt_freq_buck(chg, vbus_rising ? chg->chg_freq.freq_5V :
 						chg->chg_freq.freq_removal);
 
+#ifdef VENDOR_EDIT
+	pr_debug("!!!!! smblib_usb_plugin_locked: [%d]\n", vbus_rising);
+#endif
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	pr_err("%s:chg->real_charger_type = %d\n", __func__, chg->real_charger_type);
+	if((!vbus_rising) && (otg_count)) {
+		pr_debug("%s:otg_switch after unplug usb charger_type = %d\n", __func__, chg->real_charger_type);
+		otg_count = false;
+		oplus_set_otg_switch_status(true);
+		}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 	if (vbus_rising) {
 		if (smblib_get_prop_dfp_mode(chg) != POWER_SUPPLY_TYPEC_NONE) {
 			chg->fake_usb_insertion = true;
 			return;
 		}
-
+#ifdef VENDOR_EDIT
+		smbchg_aicl_enable(true);
+#endif
 		rc = smblib_request_dpdm(chg, true);
 		if (rc < 0)
 			smblib_err(chg, "Couldn't to enable DPDM rc=%d\n", rc);
 
+#ifdef VENDOR_EDIT
+		schedule_delayed_work(&chg->typec_disable_cmd_work, msecs_to_jiffies(500));
+#endif
 		/* Remove FCC_STEPPER 1.5A init vote to allow FCC ramp up */
 		if (chg->fcc_stepper_enable)
 			vote(chg->fcc_votable, FCC_STEPPER_VOTER, false, 0);
@@ -3633,6 +3895,9 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 		vote(chg->awake_votable, PL_DELAY_VOTER, true, 0);
 		schedule_delayed_work(&chg->pl_enable_work,
 					msecs_to_jiffies(PL_DELAY_MS));
+		if (chg->arb_monitor_enable)
+			schedule_delayed_work(&chg->arb_monitor_work,
+						msecs_to_jiffies(ARB_DELAY_MS));
 		/* vbus rising when APSD was disabled and PD_ACTIVE = 0 */
 		if (get_effective_result(chg->apsd_disable_votable) &&
 				!chg->pd_active)
@@ -3642,6 +3907,20 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 			chg->fake_usb_insertion = false;
 			return;
 		}
+#ifdef VENDOR_EDIT
+		oplus_vooc_reset_fastchg_after_usbout();
+		if (oplus_vooc_get_fastchg_started() == false && g_oplus_chip) {
+			smbchg_set_chargerid_switch_val(0);
+			g_oplus_chip->chargerid_volt = 0;
+			g_oplus_chip->chargerid_volt_got = false;
+			g_oplus_chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
+			oplus_chg_wake_update_work();
+		}
+		chg->pre_current_ma = -1;
+#endif
+#ifdef VENDOR_EDIT
+		chg->uusb_apsd_rerun_done = false;
+#endif
 
 		if (chg->wa_flags & BOOST_BACK_WA) {
 			data = chg->irq_info[SWITCH_POWER_OK_IRQ].irq_data;
@@ -3662,12 +3941,44 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 							true, 1500000);
 
 		rc = smblib_request_dpdm(chg, false);
+		if (chg->arb_monitor_enable)
+			cancel_delayed_work_sync(&chg->arb_monitor_work);
 		if (rc < 0)
 			smblib_err(chg, "Couldn't disable DPDM rc=%d\n", rc);
 	}
 
 	if (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB)
 		smblib_micro_usb_plugin(chg, vbus_rising);
+#ifdef VENDOR_EDIT
+	if (vbus_rising) {
+		cancel_delayed_work_sync(&chg->chg_monitor_work);
+		schedule_delayed_work(&chg->chg_monitor_work, OPLUS_CHG_MONITOR_INTERVAL);
+		oplus_wake_up_usbtemp_thread();
+		cancel_delayed_work_sync(&chg->divider_set_work);
+		schedule_delayed_work(&chg->divider_set_work, 0);
+		schedule_work(&chg->dpdm_set_work);
+	} else {
+		fg_oplus_set_input_current = false;
+		cancel_delayed_work_sync(&chg->chg_monitor_work);
+		cancel_delayed_work_sync(&chg->divider_set_work);
+		schedule_delayed_work(&chg->divider_set_work, 0);
+	}
+#endif
+#ifdef VENDOR_EDIT
+	if (chg->fake_typec_insertion == true && !vbus_rising) {
+		pr_debug("!!! %s: fake typec unplug\n", __func__);
+		chg->fake_typec_insertion = false;
+		chg->typec_mode = POWER_SUPPLY_TYPEC_NONE;
+	}
+#endif
+
+#ifdef VENDOR_EDIT
+	if (vbus_rising) {
+		switch_usb_state(1);
+	} else {
+		switch_usb_state(0);
+	}
+#endif
 
 	power_supply_changed(chg->usb_psy);
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: usbin-plugin %s\n",
@@ -3678,6 +3989,14 @@ irqreturn_t smblib_handle_usb_plugin(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG	
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	if ((chg->typec_mode == POWER_SUPPLY_TYPEC_SINK || chg->typec_mode == POWER_SUPPLY_TYPEC_SINK_POWERED_CABLE)
+		&& chip->vbatt_num == 2 ) {
+		pr_debug("%s:chg->typec_mode = sink return!\n", __func__);
+		return IRQ_HANDLED;
+	}
+#endif/*VENDOR_EDIT*/
 
 	mutex_lock(&chg->lock);
 	if (chg->pd_hard_reset)
@@ -3981,7 +4300,7 @@ static void smblib_notify_device_mode(struct smb_charger *chg, bool enable)
 	extcon_set_state_sync(chg->extcon, EXTCON_USB, enable);
 }
 
-static void smblib_notify_usb_host(struct smb_charger *chg, bool enable)
+void smblib_notify_usb_host(struct smb_charger *chg, bool enable)
 {
 	if (enable)
 		smblib_notify_extcon_props(chg, EXTCON_USB_HOST);
@@ -3999,6 +4318,12 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 
 	apsd_result = smblib_update_usb_type(chg);
 
+#ifdef VENDOR_EDIT
+	pr_debug("%s: !!!fg_oplus_set_input_current[%d]\n", __FUNCTION__, fg_oplus_set_input_current);
+	if(fg_oplus_set_input_current == false){
+		vote(chg->usb_icl_votable, USB_PSY_VOTER, true, 500000); //vote 500mA 
+	}
+#endif
 	if (!chg->typec_legacy_valid)
 		smblib_force_legacy_icl(chg, apsd_result->pst);
 
@@ -4026,7 +4351,9 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 	default:
 		break;
 	}
-
+#ifdef VENDOR_EDIT
+	pr_debug("!!!IRQ: apsd-done rising; %s detected\n", apsd_result->name);
+#endif
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: apsd-done rising; %s detected\n",
 		   apsd_result->name);
 }
@@ -4037,7 +4364,18 @@ irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
 	struct smb_charger *chg = irq_data->parent_data;
 	int rc = 0;
 	u8 stat;
+#ifdef VENDOR_EDIT
+	u8 reg_value = 0;
+#endif
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+	struct oplus_chg_chip *chip = g_oplus_chip;
 
+	if (chg->typec_mode == POWER_SUPPLY_TYPEC_SINK
+		&& chip->vbatt_num == 2 ) {
+		pr_debug("%s:chg->typec_mode = sink return!\n", __func__);
+		return IRQ_HANDLED;
+	}
+#endif/*VENDOR_EDIT*/
 	if (chg->fake_usb_insertion)
 		return IRQ_HANDLED;
 
@@ -4048,20 +4386,37 @@ irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
 	}
 	smblib_dbg(chg, PR_REGISTER, "APSD_STATUS = 0x%02x\n", stat);
 
+#ifndef VENDOR_EDIT
 	if ((chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB)
 			&& (stat & APSD_DTC_STATUS_DONE_BIT)
 			&& !chg->uusb_apsd_rerun_done) {
+#else
+	if ((stat & APSD_DTC_STATUS_DONE_BIT) && !chg->uusb_apsd_rerun_done) {
+#endif
 		/*
 		 * Force re-run APSD to handle slow insertion related
 		 * charger-mis-detection.
 		 */
+#ifndef VENDOR_EDIT
 		chg->uusb_apsd_rerun_done = true;
 		smblib_rerun_apsd(chg);
 		return IRQ_HANDLED;
+#else
+		smblib_read(chg, APSD_RESULT_STATUS_REG, &reg_value);
+		if (reg_value & (CDP_CHARGER_BIT | SDP_CHARGER_BIT)) {
+			chg->uusb_apsd_rerun_done = true;
+			smblib_rerun_apsd(chg);
+			return IRQ_HANDLED;
+		}
+#endif
 	}
 
 	smblib_handle_apsd_done(chg,
 		(bool)(stat & APSD_DTC_STATUS_DONE_BIT));
+#ifdef VENDOR_EDIT
+	if ((bool)(stat & APSD_DTC_STATUS_DONE_BIT))
+		oplus_chg_wake_update_work();
+#endif
 
 	smblib_handle_hvdcp_detect_done(chg,
 		(bool)(stat & QC_CHARGER_BIT));
@@ -4134,7 +4489,7 @@ static int typec_try_sink(struct smb_charger *chg)
 	}
 
 	/*
-	 * give opportunity to the other side to be a SRC,
+	 * give oplusrtunity to the other side to be a SRC,
 	 * for tDRPTRY + Tccdebounce time
 	 */
 	msleep(120);
@@ -4473,6 +4828,9 @@ static void smblib_handle_typec_insertion(struct smb_charger *chg)
 	if (chg->typec_status[3] & UFP_DFP_MODE_STATUS_BIT) {
 		typec_sink_insertion(chg);
 	} else {
+#ifdef VENDOR_EDIT
+		smbchg_aicl_enable(true);
+#endif
 		rc = smblib_request_dpdm(chg, true);
 		if (rc < 0)
 			smblib_err(chg, "Couldn't to enable DPDM rc=%d\n", rc);
@@ -4522,9 +4880,20 @@ static void smblib_handle_rp_change(struct smb_charger *chg, int typec_mode)
 static void smblib_handle_typec_cc_state_change(struct smb_charger *chg)
 {
 	int typec_mode;
+#ifdef VENDOR_EDIT
+	bool current_status = 0;
+	static bool dfp_status = 0;
+#endif
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+	struct oplus_chg_chip *chip = g_oplus_chip;
+#endif/*VENDOR_EDIT*/
 
 	if (chg->pr_swap_in_progress)
 		return;
+
+#ifdef VENDOR_EDIT
+	cancel_delayed_work(&chg->typec_disable_cmd_work);
+#endif
 
 	typec_mode = smblib_get_prop_typec_mode(chg);
 	if (chg->typec_present && (typec_mode != chg->typec_mode))
@@ -4542,7 +4911,36 @@ static void smblib_handle_typec_cc_state_change(struct smb_charger *chg)
 		chg->typec_present = false;
 		smblib_dbg(chg, PR_MISC, "TypeC removal\n");
 		smblib_handle_typec_removal(chg);
+#ifdef VENDOR_EDIT
+		oplus_chg_set_allow_switch_to_fastchg(true);
+#endif
 	}
+
+#ifdef VENDOR_EDIT
+	current_status = (chg->typec_mode >= POWER_SUPPLY_TYPEC_SINK
+			&& chg->typec_mode <= POWER_SUPPLY_TYPEC_POWERED_CABLE_ONLY);
+	if (dfp_status ^ current_status) {
+		dfp_status = current_status;
+		pr_debug("!!!!! smblib_handle_typec_cc_state_change: [%d], mode[%d]\n", dfp_status, chg->typec_mode);
+	}
+#endif
+
+#ifdef VENDOR_EDIT
+    if(oplus_ccdetect_check_is_gpio(chip) == true){
+        if (chg->typec_present == false && gpio_get_value(chg->ccdetect_gpio) == 1)
+            if (oplus_ccdetect_get_power_role() != POWER_SUPPLY_TYPEC_PR_SINK
+                && oplus_get_otg_switch_status() == false)
+                oplus_ccdetect_disable();
+    } else if (oplus_ccdetect_support_check() == OPLUS_NOT_SUPPORT_CCDETECT){
+    	if (chg->typec_present == false) {
+    			if(oplus_get_otg_switch_status() == false 
+					&& oplus_otg_get_power_role() != POWER_SUPPLY_TYPEC_PR_SINK) {
+    				otg_disable_id_value();
+    			}
+		}
+    }
+#endif
+
 
 	/* suspend usb if sink */
 	if ((chg->typec_status[3] & UFP_DFP_MODE_STATUS_BIT)
@@ -4550,7 +4948,14 @@ static void smblib_handle_typec_cc_state_change(struct smb_charger *chg)
 		vote(chg->usb_icl_votable, OTG_VOTER, true, 0);
 	else
 		vote(chg->usb_icl_votable, OTG_VOTER, false, 0);
-
+#ifdef VENDOR_EDIT
+	if (chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_MEDIUM) {
+		oplus_chg_set_allow_switch_to_fastchg(false);
+	}
+    if (chg->typec_mode == POWER_SUPPLY_TYPEC_NONE) {
+		schedule_work(&chg->dpdm_set_work);
+	}
+#endif
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: cc-state-change; Type-C %s detected\n",
 				smblib_typec_mode_name[chg->typec_mode]);
 }
@@ -4576,7 +4981,22 @@ void smblib_usb_typec_change(struct smb_charger *chg)
 
 	power_supply_changed(chg->usb_psy);
 }
+#ifdef VENDOR_EDIT
+#define CCDETECT_DELAY_MS	50
+irqreturn_t oplus_ccdetect_change_handler(int irq, void *data)
+{
+	struct oplus_chg_chip *chip = data;
+	struct smb_charger *chg = &chip->pmic_spmi.smb2_chip->chg;
 
+	cancel_delayed_work_sync(&chg->ccdetect_work);
+	vote(chg->awake_votable, CCDETECT_VOTER, true, 0);
+	smblib_dbg(chg, PR_INTERRUPT, "Scheduling ccdetect work\n");
+
+	schedule_delayed_work(&chg->ccdetect_work,
+			msecs_to_jiffies(CCDETECT_DELAY_MS));
+	return IRQ_HANDLED;
+}
+#endif /* VENDOR_EDIT */
 irqreturn_t smblib_handle_usb_typec_change(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
@@ -4615,6 +5035,10 @@ irqreturn_t smblib_handle_dc_plugin(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
+
+#ifdef VENDOR_EDIT
+	if (chg->dc_psy)
+#endif
 
 	power_supply_changed(chg->dc_psy);
 	return IRQ_HANDLED;
@@ -4655,7 +5079,9 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
 {
 	struct smb_irq_data *irq_data = data;
 	struct smb_charger *chg = irq_data->parent_data;
+#ifndef VENDOR_EDIT
 	struct storm_watch *wdata = &irq_data->storm_data;
+#endif
 	int rc, usb_icl;
 	u8 stat;
 
@@ -4677,6 +5103,7 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
 		return IRQ_HANDLED;
 
 	if (is_storming(&irq_data->storm_data)) {
+#ifndef VENDOR_EDIT
 		/* This could be a weak charger reduce ICL */
 		if (!is_client_vote_enabled(chg->usb_icl_votable,
 						WEAK_CHARGER_VOTER)) {
@@ -4703,6 +5130,13 @@ irqreturn_t smblib_handle_switcher_power_ok(int irq, void *data)
 			schedule_delayed_work(&chg->bb_removal_work,
 				msecs_to_jiffies(BOOST_BACK_UNVOTE_DELAY_MS));
 		}
+#else
+		if (printk_ratelimit())
+			smblib_err(chg, "Reverse boost detected: voting 0mA to suspend input\n");
+		if (chg->real_charger_type != POWER_SUPPLY_TYPE_USB_CDP
+				&& chg->real_charger_type != POWER_SUPPLY_TYPE_USB)
+			vote(chg->usb_icl_votable, BOOST_BACK_VOTER, true, 0);
+#endif /* VENDOR_EDIT */
 	}
 
 	return IRQ_HANDLED;
@@ -4759,6 +5193,125 @@ int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
 /***************
  * Work Queues *
  ***************/
+#ifdef VENDOR_EDIT
+extern wait_queue_head_t oplus_usbtemp_wq;
+static BLOCKING_NOTIFIER_HEAD(msm_usb_notifier_list);
+int msm_usb_register_client(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_register(&msm_usb_notifier_list,	nb);
+}
+EXPORT_SYMBOL(msm_usb_register_client);
+
+int msm_usb_unregister_client(struct notifier_block *nb)
+{
+	return blocking_notifier_chain_unregister(&msm_usb_notifier_list, nb);
+}
+EXPORT_SYMBOL(msm_usb_unregister_client);
+
+int msm_usb_notifier_call_chain(unsigned long val, void *v)
+{
+	return blocking_notifier_call_chain(&msm_usb_notifier_list, val,  v);
+}
+EXPORT_SYMBOL(msm_usb_notifier_call_chain);
+int oplus_set_dpdm_status(int status)
+{
+	int rc = 0;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: g_oplus_chip not ready!\n", __func__);
+		return rc;
+	}
+
+	if (chip->vbatt_num != 2)
+		return rc;
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	rc = msm_usb_notifier_call_chain(POWER_SUPPLY_TYPEC_PLUGIN, NULL);
+	return rc;
+}
+#define POWER_SUPPLY_TYPEC_PLUGIN 1
+#define POWER_SUPPLY_TYPEC_PLUGOUT 0
+static bool divider_in_auto_mode = true;
+static void oplus_ccdetect_work(struct work_struct *work)
+{
+	int level;
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+								ccdetect_work.work);
+
+	level = gpio_get_value(chg->ccdetect_gpio);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/09/19,Add for charging_otg */
+	if(get_project() == 18621) {
+		if (oplus_get_otg_switch_status() == true) {
+			check_otg_is_in();
+			oplus_ccdetect_enable();
+			oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGIN);
+			if (oplus_usbtemp_check_is_support() == true)
+				wake_up_interruptible(&oplus_usbtemp_wq);
+		}
+	}
+#else
+        if (level != 1) {
+		oplus_ccdetect_enable();
+		oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGIN);
+		if (oplus_usbtemp_check_is_support() == true)
+			wake_up_interruptible(&oplus_usbtemp_wq);
+	}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+        else {
+		oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGIN);
+		if (divider_in_auto_mode == false || (oplus_vooc_get_allow_reading() == false)) {
+			cancel_delayed_work_sync(&chg->divider_set_work);
+			schedule_delayed_work(&chg->divider_set_work, msecs_to_jiffies(2000));
+		}
+		if (oplus_ccdetect_get_power_role() != POWER_SUPPLY_TYPEC_PR_SINK
+			&& oplus_get_otg_switch_status() == false)
+			oplus_ccdetect_disable();
+	}
+
+	vote(chg->awake_votable, CCDETECT_VOTER, false, 0);
+}
+static void oplus_divider_set_work(struct work_struct *work)
+{
+	int rc;
+	u8 stat;
+	bool vbus_rising;
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+								divider_set_work.work);
+	if (g_oplus_chip && g_oplus_chip->vbatt_num != 2) {
+		return;
+	}
+	rc = smblib_read(chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't read USB_INT_RT_STS rc=%d\n", rc);
+		return;
+	}
+
+	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
+	smblib_err(chg, "oplus_divider_set_work vbus_rising=%d\n", vbus_rising);
+	if (vbus_rising) {
+		rc = oplus_set_divider_work_mode(OPLUS_DIVIDER_WORK_MODE_FIXED);
+		divider_in_auto_mode = false;
+	} else {
+		rc = oplus_set_divider_work_mode(OPLUS_DIVIDER_WORK_MODE_AUTO);
+		if (rc == 0) {
+			divider_in_auto_mode = true;
+		}
+	}
+
+}
+static void oplus_dpdm_set_work(struct work_struct *work)
+{
+	if (g_oplus_chip && g_oplus_chip->vbatt_num != 2) {
+		return;
+	}
+
+	oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGIN);
+}
+
+#endif /* VENDOR_EDIT */
+
 static void smblib_uusb_otg_work(struct work_struct *work)
 {
 	struct smb_charger *chg = container_of(work, struct smb_charger,
@@ -4766,6 +5319,9 @@ static void smblib_uusb_otg_work(struct work_struct *work)
 	int rc;
 	u8 stat;
 	bool otg;
+#ifdef VENDOR_EDIT
+	static bool otg_status = 0;
+#endif
 
 	rc = smblib_read(chg, TYPE_C_STATUS_3_REG, &stat);
 	if (rc < 0) {
@@ -4774,6 +5330,12 @@ static void smblib_uusb_otg_work(struct work_struct *work)
 	}
 
 	otg = !!(stat & (U_USB_GND_NOVBUS_BIT | U_USB_GND_BIT));
+#ifdef VENDOR_EDIT
+	if (otg_status ^ otg) {
+		otg_status = otg;
+		pr_debug("!!!!! smblib_handle_usb_typec_change_for_uusb: otg status [%d]\n", otg_status);
+	}
+#endif
 	extcon_set_cable_state_(chg->extcon, EXTCON_USB_HOST, otg);
 	smblib_dbg(chg, PR_REGISTER, "TYPE_C_STATUS_3 = 0x%02x OTG=%d\n",
 			stat, otg);
@@ -5158,6 +5720,258 @@ unlock:
 	mutex_unlock(&chg->lock);
 }
 
+#ifdef VENDOR_EDIT
+static int oplus_otg_get_power_role(void)
+{
+	int rc;
+	struct smb_charger *chg = NULL;
+	union power_supply_propval val = {0,};
+
+	if (!g_oplus_chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return POWER_SUPPLY_TYPEC_PR_NONE;
+	}
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+
+	rc = smblib_get_prop_typec_power_role(chg, &val);
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't get typec power role, rc=%d\n", __func__, rc);
+		return POWER_SUPPLY_TYPEC_PR_DUAL;
+	}
+	return val.intval;
+}
+
+static void typec_disable_cmd_work(struct work_struct *work)
+{
+	int rc = 0;
+	struct smb_charger *chg = container_of(work, struct smb_charger, typec_disable_cmd_work.work);
+
+	if (smblib_get_prop_typec_mode(chg) != POWER_SUPPLY_TYPEC_NONE) {
+		pr_debug("!!! %s: active t-c module\n", __func__);
+		return;
+	}
+
+	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG, TYPEC_DISABLE_CMD_BIT, TYPEC_DISABLE_CMD_BIT);
+	if (rc < 0)
+		smblib_err(chg, "Couldn't write TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG rc=%d\n", rc);
+
+	msleep(100);
+
+	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG, TYPEC_DISABLE_CMD_BIT, 0);
+	if (rc < 0)
+		smblib_err(chg, "Couldn't write TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG rc=%d\n", rc);
+
+	pr_debug("!!! %s: re-active t-c module\n", __func__);
+
+	msleep(200);
+	if (smblib_get_prop_typec_mode(chg) == POWER_SUPPLY_TYPEC_NONE) {
+		pr_debug("!!! %s: fake typec plug\n", __func__);
+		rc = smblib_masked_write(chg, TYPE_C_CFG_REG, APSD_START_ON_CC_BIT, 0);
+		if (rc < 0)
+			smblib_err(chg, "Couldn't enable APSD_START_ON_CC rc=%d\n", rc);
+		msleep(600);
+		chg->fake_typec_insertion = true;
+		chg->typec_mode = POWER_SUPPLY_TYPEC_SOURCE_DEFAULT;
+		power_supply_changed(chg->usb_psy);
+	}
+
+	return;
+}
+#endif
+
+#ifdef VENDOR_EDIT
+static int oplus_chg_get_fv_monitor(struct oplus_chg_chip *chip)
+{
+	int default_fv = 0;
+
+	if (!chip)
+		return 0;
+	
+	default_fv = chip->limits.temp_cold_vfloat_mv;
+
+	switch(chip->tbatt_status) {
+		case BATTERY_STATUS__INVALID:
+		case BATTERY_STATUS__REMOVED:
+		case BATTERY_STATUS__LOW_TEMP:
+		case BATTERY_STATUS__HIGH_TEMP:
+			break;
+		case BATTERY_STATUS__COLD_TEMP:
+			default_fv = chip->limits.temp_cold_vfloat_mv;
+			break;
+		case BATTERY_STATUS__LITTLE_COLD_TEMP:
+			default_fv = chip->limits.temp_little_cold_vfloat_mv;
+			break;
+		case BATTERY_STATUS__COOL_TEMP:
+			default_fv = chip->limits.temp_cool_vfloat_mv;
+			break;
+		case BATTERY_STATUS__LITTLE_COOL_TEMP:
+			default_fv = chip->limits.temp_little_cool_vfloat_mv;
+			break;
+		case BATTERY_STATUS__NORMAL:
+			default_fv = chip->limits.temp_normal_vfloat_mv;
+			break;
+		case BATTERY_STATUS__WARM_TEMP:
+			default_fv = chip->limits.temp_warm_vfloat_mv;
+			break;
+		default:
+			break;
+	}
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+	if (oplus_short_c_batt_is_prohibit_chg(chip) && default_fv > chip->limits.short_c_bat_vfloat_mv)
+		default_fv = chip->limits.short_c_bat_vfloat_mv;
+#endif
+	return default_fv;
+}
+
+static int oplus_chg_get_vbatt_full_vol_sw(struct oplus_chg_chip *chip)
+{
+	int default_fv = 0;
+
+	if (!chip)
+		return 0;
+	
+	default_fv = chip->limits.cold_vfloat_sw_limit;
+
+	switch(chip->tbatt_status) {
+		case BATTERY_STATUS__INVALID:
+		case BATTERY_STATUS__REMOVED:
+		case BATTERY_STATUS__LOW_TEMP:
+		case BATTERY_STATUS__HIGH_TEMP:
+			break;
+		case BATTERY_STATUS__COLD_TEMP:
+			default_fv = chip->limits.cold_vfloat_sw_limit;
+			break;
+		case BATTERY_STATUS__LITTLE_COLD_TEMP:
+			default_fv = chip->limits.little_cold_vfloat_sw_limit;
+			break;
+		case BATTERY_STATUS__COOL_TEMP:
+			default_fv = chip->limits.cool_vfloat_sw_limit;
+			break;
+		case BATTERY_STATUS__LITTLE_COOL_TEMP:
+			default_fv = chip->limits.little_cool_vfloat_sw_limit;
+			break;
+		case BATTERY_STATUS__NORMAL:
+			default_fv = chip->limits.temp_normal_vfloat_mv;
+			break;
+		case BATTERY_STATUS__WARM_TEMP:
+			default_fv = chip->limits.warm_vfloat_sw_limit;
+			break;
+		default:
+			break;
+	}
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+	if (oplus_short_c_batt_is_prohibit_chg(chip) && default_fv > chip->limits.short_c_bat_vfloat_sw_limit)
+		default_fv = chip->limits.short_c_bat_vfloat_sw_limit;
+#endif
+	return default_fv;
+}
+
+/* When charger voltage is setting to < 4.3V and then resume to 5V, cannot charge, so... */
+static void oplus_chg_monitor_work(struct work_struct *work)
+{
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+							chg_monitor_work.work);
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	int boot_mode = get_boot_mode();
+	static int counts = 0;
+	int rechg_vol;
+	int rc;
+	u8 stat;
+
+	if (!chip || !chip->charger_exist || !chip->batt_exist || !chip->mmi_chg){
+		counts = 0;
+		goto rerun_work;
+	}
+	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB || chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP)
+		return;
+	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN)
+		return;
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+	if (oplus_short_c_batt_is_disable_rechg(chip)){
+		counts = 0;
+		goto rerun_work;
+	}
+#endif
+	if (oplus_vooc_get_fastchg_started() == true || chip->charger_volt < 4400){
+		counts = 0;
+		goto rerun_work;
+	}
+	if (chip->tbatt_status == BATTERY_STATUS__COLD_TEMP)
+		rechg_vol = oplus_chg_get_fv_monitor(chip) - 300;
+	else if (chip->tbatt_status == BATTERY_STATUS__LITTLE_COLD_TEMP)
+		rechg_vol = oplus_chg_get_fv_monitor(chip) - 200;
+	else
+		rechg_vol = oplus_chg_get_fv_monitor(chip) - 100;
+	if ((chip->batt_volt > rechg_vol - 10) && chip->batt_full){
+		counts = 0;
+		goto rerun_work;
+	}else if (chip->batt_volt > oplus_chg_get_vbatt_full_vol_sw(chip) - 10){
+		counts = 0;
+		goto rerun_work;
+	}
+
+	if (chip->icharging >= 0) {
+		counts++;
+	} else if (chip->icharging < 0 && (chip->icharging * -1) <= chip->limits.iterm_ma / 2) {
+		counts++;
+	} else {
+		counts = 0;
+	}
+	if (counts > 10)
+		counts = 10;
+
+	if (counts >= (chip->batt_full ? 8 : 3)) {//because rechg counts=6
+		rc = smblib_read(chg, BATTERY_CHARGER_STATUS_8_REG, &stat);
+		if (rc < 0) {
+			pr_debug("oplus_chg_monitor_work: Couldn't get BATTERY_CHARGER_STATUS_8_REG status rc=%d\n", rc);
+			goto rerun_work;
+		}
+		if (get_client_vote(chg->usb_icl_votable, BOOST_BACK_VOTER) == 0
+				&& get_effective_result(chg->usb_icl_votable) <= USBIN_25MA) {
+			pr_debug("oplus_chg_monitor_work: boost back\n");
+			if (chg->wa_flags & BOOST_BACK_WA)
+				vote(chg->usb_icl_votable, BOOST_BACK_VOTER, false, 0);
+		}
+		if (chip->charging_state == CHARGING_STATUS_FAIL) {//for TEMP > 55 or < -3
+			counts = 0;
+			goto rerun_work;
+		}
+		if (stat & PRE_TERM_BIT) {
+			usb_online_status = true;
+			pr_debug("oplus_chg_monitor_work: PRE_TERM_BIT is set[0x%x], clear it\n", stat);
+			rc = smblib_masked_write(chg, USBIN_CMD_IL_REG, USBIN_SUSPEND_BIT, 1);
+			if (rc < 0) {
+				pr_debug("oplus_chg_monitor_work: Couldn't set USBIN_SUSPEND_BIT rc=%d\n", rc);
+				goto rerun_work;
+			}
+			msleep(50);
+			#ifdef OPLUS_FEATURE_CHG_BASIC
+			/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/07/10,Add for charging_bsp */
+			if(!usb_status)
+				rc = smblib_masked_write(chg, USBIN_CMD_IL_REG, USBIN_SUSPEND_BIT, 0);
+			#endif /* VENDOR_EDIT */
+			if (rc < 0) {
+				pr_debug("oplus_chg_monitor_work: Couldn't clear USBIN_SUSPEND_BIT rc=%d\n", rc);
+				goto rerun_work;
+			}
+			msleep(10);
+			rc = smblib_masked_write(chg, CMD_HVDCP_2_REG, RESTART_AICL_BIT, RESTART_AICL_BIT);
+			if (rc < 0) {
+				pr_debug("oplus_chg_monitor_work: Couldn't set RESTART_AICL_BIT rc=%d\n", rc);
+				goto rerun_work;
+			}
+			pr_debug("oplus_chg_monitor_work: ichg[%d], fv[%d]\n", chip->icharging, oplus_chg_get_fv_monitor(chip));
+		}
+		counts = 0;
+	}
+
+rerun_work:
+	usb_online_status = false;
+	schedule_delayed_work(&chg->chg_monitor_work, OPLUS_CHG_MONITOR_INTERVAL);
+}
+#endif /* VENDOR_EDIT */
+
+
 static int smblib_create_votables(struct smb_charger *chg)
 {
 	int rc = 0;
@@ -5313,8 +6127,6 @@ static int smblib_create_votables(struct smb_charger *chg)
 		rc = PTR_ERR(chg->disable_power_role_switch);
 		return rc;
 	}
-	vote(chg->disable_power_role_switch, DEFAULT_VOTER,
-			chg->ufp_only_mode, 0);
 
 	return rc;
 }
@@ -5376,10 +6188,23 @@ int smblib_init(struct smb_charger *chg)
 	INIT_WORK(&chg->vconn_oc_work, smblib_vconn_oc_work);
 	INIT_DELAYED_WORK(&chg->otg_ss_done_work, smblib_otg_ss_done_work);
 	INIT_DELAYED_WORK(&chg->icl_change_work, smblib_icl_change_work);
+#ifdef VENDOR_EDIT
+    INIT_WORK(&chg->dpdm_set_work, oplus_dpdm_set_work);
+	INIT_DELAYED_WORK(&chg->chg_monitor_work, oplus_chg_monitor_work);
+#endif
+#ifdef VENDOR_EDIT
+	INIT_DELAYED_WORK(&chg->typec_disable_cmd_work, typec_disable_cmd_work);
+#endif
+#ifdef VENDOR_EDIT
+    INIT_DELAYED_WORK(&chg->ccdetect_work, oplus_ccdetect_work);
+    INIT_DELAYED_WORK(&chg->divider_set_work, oplus_divider_set_work);
+#endif
 	INIT_DELAYED_WORK(&chg->pl_enable_work, smblib_pl_enable_work);
 	INIT_WORK(&chg->legacy_detection_work, smblib_legacy_detection_work);
 	INIT_DELAYED_WORK(&chg->uusb_otg_work, smblib_uusb_otg_work);
 	INIT_DELAYED_WORK(&chg->bb_removal_work, smblib_bb_removal_work);
+	if (chg->arb_monitor_enable)
+		INIT_DELAYED_WORK(&chg->arb_monitor_work, smblib_arb_monitor_work);
 	chg->fake_capacity = -EINVAL;
 	chg->fake_input_current_limited = -EINVAL;
 	chg->fake_batt_status = -EINVAL;

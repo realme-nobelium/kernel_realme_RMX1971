@@ -1,14 +1,15 @@
-/* Copyright (c) 2016-2019 The Linux Foundation. All rights reserved.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 and
- * only version 2 as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- */
+/**********************************************************************
+* Copyright (c)  2018-2019  Guangdong OPLUS Mobile Comm Corp., Ltd
+* VENDOR_EDIT
+* Description: Charger IC management module for charger system framework.
+*              Manage all charger IC and define abstarct function flow.
+* Version   : 1.0
+* Date      : 2019-07-17
+* Author    : Qiao.Hu@PSW.BSP		   	
+* ------------------------------ Revision History: --------------------------------
+* <version>       <date>          <author>              			 <desc>
+* Revision 1.0    2018-06-27    Tongfeng.Huang@PSW.BSP    	 Created for new architecture
+**********************************************************************/
 
 #include <linux/debugfs.h>
 #include <linux/delay.h>
@@ -24,12 +25,79 @@
 #include <linux/regulator/driver.h>
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/machine.h>
-#include "smb-reg.h"
-#include "smb-lib.h"
-#include "storm-watch.h"
 #include <linux/pmic-voter.h>
+#include "smb-lib.h"
+#include "smb-reg.h"
+#include "storm-watch.h"
+#include "battery.h"
+#include "step-chg-jeita.h"
 
-#define SMB2_DEFAULT_WPWR_UW	8000000
+#ifdef VENDOR_EDIT
+#include <linux/gpio.h>
+#include <linux/of_gpio.h>
+#include <linux/rtc.h>
+#include <linux/proc_fs.h>
+#include <linux/iio/consumer.h>
+#include <linux/kthread.h>
+
+#include <soc/oppo/boot_mode.h>
+#include <soc/oppo/device_info.h>
+#include <soc/oplus/system/oppo_project.h>
+
+#include "../../oplus/oplus_charger.h"
+#include "../../oplus/oplus_gauge.h"
+#include "../../oplus/oplus_vooc.h"
+#include "../../oplus/oplus_short.h"
+#include "../../oplus/charger_ic/oplus_short_ic.h"
+
+#include "../../oplus/oplus_adapter.h"
+#include "../../oplus/charger_ic/oplus_bq25882.h"
+#include "../../oplus/gauge_ic/oplus_bq27541.h"
+#include "../../oplus/charger_ic/op_charge.h"
+struct oplus_chg_chip *g_oplus_chip = NULL;
+struct smb_charger *g_smb_chip = NULL;
+void smbchg_set_chargerid_switch_val(int value);
+void otg_disable_id_value(void);
+void oplus_wake_up_usbtemp_thread(void);
+void smbchg_aicl_enable(bool enable);
+bool oplus_ccdetect_check_is_gpio(struct oplus_chg_chip *chip);
+static int oplus_ccdetect_gpio_init(struct oplus_chg_chip *chip);
+static void oplus_ccdetect_irq_init(struct oplus_chg_chip *chip);
+void oplus_ccdetect_disable(void);
+void oplus_ccdetect_enable(void);
+int oplus_ccdetect_get_power_role(void);
+int qpnp_get_prop_charger_voltage_now(void);
+extern  void oplus_set_otg_switch_status_dwc3(bool value);
+extern  bool oplus_get_otg_online_status_dwc3(void);
+extern  bool oplus_get_otg_switch_status_dwc3(void);
+bool oplus_get_otg_switch_status(void);
+extern int oplus_ccdetect_support_check(void);
+bool oplus_usbtemp_check_is_support(void);
+extern void oplus_force_to_fulldump(bool force);
+int oplus_tbatt_power_off_task_init(struct oplus_chg_chip *chip);
+static int smbchg_charging_disble(void);
+static int oplus_get_otg_online_status(void);
+bool oplus_chg_is_usb_present(void);
+void oplus_set_otg_switch_status(bool value);
+void check_otg_is_in(void);
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+bool otg_count = false;
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
+static struct task_struct *oplus_usbtemp_kthread;
+DECLARE_WAIT_QUEUE_HEAD(oplus_usbtemp_wq);
+bool fg_oplus_set_input_current = false;
+
+int __attribute__((weak)) oplus_set_divider_work_mode(int work_mode)
+{
+    return 0;
+}
+#endif
+
+#ifdef VENDOR_EDIT
+void __attribute__((weak)) switch_usb_state(int usb_state) {return;}
+#endif
 
 static struct smb_params v1_params = {
 	.fcc			= {
@@ -155,32 +223,11 @@ static struct smb_params pm660_params = {
 		.set_proc = smblib_set_chg_freq,
 	},
 };
-
-struct smb_dt_props {
-	int	usb_icl_ua;
-	int	dc_icl_ua;
-	int	boost_threshold_ua;
-	int	wipower_max_uw;
-	int	min_freq_khz;
-	int	max_freq_khz;
-	struct	device_node *revid_dev_node;
-	int	float_option;
-	int	chg_inhibit_thr_mv;
-	bool	no_battery;
-	bool	hvdcp_disable;
-	bool	auto_recharge_soc;
-	int	wd_bark_time;
-	bool	no_pd;
-};
-
-struct smb2 {
-	struct smb_charger	chg;
-	struct dentry		*dfs_root;
-	struct smb_dt_props	dt;
-	bool			bad_part;
-};
-
+#ifndef VENDOR_EDIT
+static int __debug_mask = PR_MISC | PR_OTG | PR_INTERRUPT | PR_REGISTER;
+#else
 static int __debug_mask;
+#endif
 module_param_named(
 	debug_mask, __debug_mask, int, 0600
 );
@@ -199,7 +246,1068 @@ module_param_named(
 	audio_headset_drp_wait_ms, __audio_headset_drp_wait_ms, int, 0600
 );
 
+
+/************************************************
+ ************************************************
+ *** THE SECOND PART:  driver sector ***
+ ************************************************
+ ************************************************/
+ #ifdef VENDOR_EDIT
+static int oplus_chg_2uart_pinctrl_init(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+
+	if (chip->vbatt_num != 2) {
+		return 0;
+	}
+
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	chg->chg_2uart_pinctrl = devm_pinctrl_get(chip->dev);
+
+	if (IS_ERR_OR_NULL(chg->chg_2uart_pinctrl)) {
+		chg_err("get 2uart chg_2uart_pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	chg->chg_2uart_default = pinctrl_lookup_state(chg->chg_2uart_pinctrl, "chg_qupv3_se12_2uart_default");
+	if (IS_ERR_OR_NULL(chg->chg_2uart_default)) {
+		chg_err("get chg_2uart_default fail\n");
+		return -EINVAL;
+	}
+
+	chg->chg_2uart_sleep = pinctrl_lookup_state(chg->chg_2uart_pinctrl, "chg_qupv3_se12_2uart_sleep");
+	if (IS_ERR_OR_NULL(chg->chg_2uart_sleep)) {
+		chg_err("get chg_2uart_sleep fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chg->chg_2uart_pinctrl, chg->chg_2uart_default);
+
+	return 0;
+}
+ static int oplus_chg_set_2uart_pinctrl_chgID(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+
+	if (chip->vbatt_num != 2) {
+		return 0;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	if (IS_ERR_OR_NULL(chg->chg_2uart_pinctrl) || IS_ERR_OR_NULL(chg->chg_2uart_sleep)) {
+		chg_err("get 2uart chg_2uart_pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chg->chg_2uart_pinctrl, chg->chg_2uart_sleep);
+	return 0;
+}
+
+static int oplus_chg_set_2uart_pinctrl_default(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+
+	if (chip->vbatt_num != 2) {
+		return 0;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	if (IS_ERR_OR_NULL(chg->chg_2uart_pinctrl) || IS_ERR_OR_NULL(chg->chg_2uart_default)) {
+		chg_err("get 2uart chg_2uart_pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chg->chg_2uart_pinctrl, chg->chg_2uart_default);
+	return 0;
+}
+int smbchg_get_chargerid_volt(void)
+{
+	int rc = 0;
+	int chargerid_volt = 0;
+	struct qpnp_vadc_result results;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+    	struct smb_charger *chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	if (!chip->pmic_spmi.pm660_vadc_dev) {
+		chg_err("pm660_vadc_dev NULL\n");
+		return 0;
+	}
+	if (chip->vbatt_num == 2) {
+		oplus_chg_set_2uart_pinctrl_chgID(chip);
+		msleep(10);
+	}
+        if (chg->charger_id_num == 7) {
+                rc = qpnp_vadc_read(chip->pmic_spmi.pm660_vadc_dev, P_MUX10_1_1, &results);
+        } else {
+            	rc = qpnp_vadc_read(chip->pmic_spmi.pm660_vadc_dev, P_MUX3_1_1, &results);
+        }
+	if (rc) {
+		chg_err("unable to read pm660_vadc_dev charger_id rc = %d\n", rc);
+		return 0;
+	}
+	chargerid_volt = (int)results.physical / 1000;
+	chg_err("chargerid_volt: %d\n", chargerid_volt);
+	if (chip->vbatt_num == 2) {
+		oplus_chg_set_2uart_pinctrl_default(chip);
+	}
+	return chargerid_volt;
+}
+
+
+static int smbchg_chargerid_switch_gpio_init(struct oplus_chg_chip *chip)
+{
+	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)) {
+		chg_err("get normalchg_gpio.pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.chargerid_switch_active =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_active");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)) {
+		chg_err("get chargerid_switch_active fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.chargerid_switch_sleep =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_sleep");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)) {
+		chg_err("get chargerid_switch_sleep fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.chargerid_switch_default =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "chargerid_switch_default");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_default)) {
+		chg_err("get chargerid_switch_default fail\n");
+		return -EINVAL;
+	}
+
+	if (chip->normalchg_gpio.chargerid_switch_gpio > 0) {
+		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 0);
+	}
+	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.chargerid_switch_default);
+
+	return 0;
+}
+
+void smbchg_set_chargerid_switch_val(int value)
+{
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	
+	if (chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
+		chg_err("chargerid_switch_gpio not exist, return\n");
+		return;
+	}
+
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)
+		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)
+		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)
+		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_default)) {
+		chg_err("pinctrl null, return\n");
+		return;
+	}
+
+	if (oplus_vooc_get_adapter_update_real_status() == ADAPTER_FW_NEED_UPDATE
+		|| oplus_vooc_get_btb_temp_over() == true) {
+		chg_err("adapter update or btb_temp_over, return\n");
+		return;
+	}
+#if 0
+	if (chip->pmic_spmi.not_support_1200ma && !value && !is_usb_present(chip)) {
+	/* BugID 879716 : Solve some situatuion ChargerID is not 0 mV when usb is not present */
+		chip->chargerid_volt = 0;
+		chip->chargerid_volt_got = false;
+	}
+#endif
+	if (value) {
+		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 1);
+		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
+				chip->normalchg_gpio.chargerid_switch_default);
+	} else {
+		gpio_direction_output(chip->normalchg_gpio.chargerid_switch_gpio, 0);
+		pinctrl_select_state(chip->normalchg_gpio.pinctrl,
+				chip->normalchg_gpio.chargerid_switch_default);
+	}
+	chg_err("set value:%d, gpio_val:%d\n",
+		value, gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio));
+}
+
+int smbchg_get_chargerid_switch_val(void)
+{
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	
+	if (chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
+		chg_err("chargerid_switch_gpio not exist, return\n");
+		return -1;
+	}
+
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)
+		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_active)
+		|| IS_ERR_OR_NULL(chip->normalchg_gpio.chargerid_switch_sleep)) {
+		chg_err("pinctrl null, return\n");
+		return -1;
+	}
+
+	return gpio_get_value(chip->normalchg_gpio.chargerid_switch_gpio);
+}
+#endif
+
+#ifdef VENDOR_EDIT
+static int oplus_ship_gpio_init(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
+
+	chip->normalchg_gpio.ship_active =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "ship_active");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.ship_active)) {
+		chg_err("get ship_active fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.ship_sleep =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "ship_sleep");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.ship_sleep)) {
+		chg_err("get ship_sleep fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.ship_sleep);
+
+	return 0;
+}
+
+static bool oplus_ship_check_is_gpio(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+
+	if (gpio_is_valid(chip->normalchg_gpio.ship_gpio))
+		return true;
+
+	return false;
+}
+
+#define PWM_COUNT	5
+static void smbchg_enter_shipmode(struct oplus_chg_chip *chip)
+{
+	int i = 0;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+
+	if (oplus_ship_check_is_gpio(chip) == true) {
+		chg_debug("select gpio control\n");
+		if (!IS_ERR_OR_NULL(chip->normalchg_gpio.ship_sleep)) {
+			pinctrl_select_state(chip->normalchg_gpio.pinctrl,
+				chip->normalchg_gpio.ship_sleep);
+		}
+		for (i = 0; i < PWM_COUNT; i++) {
+			//gpio_direction_output(chip->normalchg_gpio.ship_gpio, 1);
+			pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.ship_active);
+			mdelay(3);
+			//gpio_direction_output(chip->normalchg_gpio.ship_gpio, 0);
+			pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.ship_sleep);
+			mdelay(3);
+		}
+		chg_debug("power off after 15s\n");
+	}
+}
+#endif /* VENDOR_EDIT */
+
+#ifdef VENDOR_EDIT
+static int oplus_shortc_gpio_init(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
+
+	chip->normalchg_gpio.shortc_active =
+		pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "shortc_active");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.shortc_active)) {
+		chg_err("get shortc_active fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.shortc_active);
+
+	/*chg->fcc_stepper_enable = of_property_read_bool(node,
+					"qcom,fcc-stepping-enable");*/
+
+	return 0;
+}
+
+static bool oplus_shortc_check_is_gpio(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+
+	if (gpio_is_valid(chip->normalchg_gpio.shortc_gpio))
+		return true;
+
+	return false;
+}
+
+#ifdef CONFIG_OPLUS_SHORT_HW_CHECK
+static bool oplus_chg_get_shortc_hw_gpio_status(void)
+{
+	bool shortc_hw_status = 1;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	return true;
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return shortc_hw_status;
+	}
+
+	if (oplus_shortc_check_is_gpio(chip) == true) {
+		shortc_hw_status = !!(gpio_get_value(chip->normalchg_gpio.shortc_gpio));
+	}
+	return shortc_hw_status;
+}
+#else
+static bool oplus_chg_get_shortc_hw_gpio_status(void)
+{
+	bool shortc_hw_status = 1;
+
+	return shortc_hw_status;
+}
+#endif /* CONFIG_OPLUS_SHORT_HW_CHECK */
+#endif /* VENDOR_EDIT */
+#ifdef VENDOR_EDIT
+static int oplus_ccdetect_gpio_init(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return -EINVAL;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	chg->ccdetect_pinctrl = devm_pinctrl_get(chip->dev);
+
+	if (IS_ERR_OR_NULL(chg->ccdetect_pinctrl)) {
+		chg_err("get ccdetect ccdetect_pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	chg->ccdetect_active = pinctrl_lookup_state(chg->ccdetect_pinctrl, "ccdetect_active");
+	if (IS_ERR_OR_NULL(chg->ccdetect_active)) {
+		chg_err("get ccdetect_active fail\n");
+		return -EINVAL;
+	}
+
+	chg->ccdetect_sleep = pinctrl_lookup_state(chg->ccdetect_pinctrl, "ccdetect_sleep");
+	if (IS_ERR_OR_NULL(chg->ccdetect_sleep)) {
+		chg_err("get ccdetect_sleep fail\n");
+		return -EINVAL;
+	}
+
+	if (chg->ccdetect_gpio > 0) {
+		gpio_direction_input(chg->ccdetect_gpio);
+	}
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* Liu.Yong@BSP.CHG.Basic,charging_bsp 2021/04/21,Add for charging_otg */
+	if(get_project() == 18621) {
+		pinctrl_select_state(chg->ccdetect_pinctrl, chg->ccdetect_sleep);
+	} else {
+		pinctrl_select_state(chg->ccdetect_pinctrl, chg->ccdetect_active);
+	}
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
+	return 0;
+}
+
+static void oplus_ccdetect_irq_init(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	chg->ccdetect_irq = gpio_to_irq(chg->ccdetect_gpio);
+    pr_debug("[OPLUS_CHG][%s]: chg->ccdetect_irq[%d]!\n", __func__, chg->ccdetect_irq);
+}
+
+void oplus_ccdetect_enable(void)
+{
+    oplus_set_otg_switch_status_dwc3(true);
+}
+
+void oplus_ccdetect_disable(void)
+{    
+	bool value = false;
+	if(oplus_ccdetect_support_check() == OPLUS_SUPPORT_CCDETECT_IN_FTM_MODE)
+	{
+		pr_debug("[OPLUS_CHG][%s]: ccdetect is in FTM mode, enable otg!\n", __func__);
+		value = true;
+	}
+	if (g_oplus_chip && g_oplus_chip->vbatt_num == 2) {
+		otg_disable_id_value();
+	} else {
+		oplus_set_otg_switch_status_dwc3(value);
+	}
+}
+
+int oplus_ccdetect_get_power_role(void)
+{
+	int rc;
+	struct smb_charger *chg = NULL;
+	union power_supply_propval val = {0,};
+
+	if (!g_oplus_chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return POWER_SUPPLY_TYPEC_PR_NONE;
+	}
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+
+	rc = smblib_get_prop_typec_power_role(chg, &val);
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't get typec power role, rc=%d\n", __func__, rc);
+		return POWER_SUPPLY_TYPEC_PR_DUAL;
+	}
+	return val.intval;
+}
+
+bool oplus_ccdetect_check_is_gpio(struct oplus_chg_chip *chip)
+{
+	struct smb_charger *chg = NULL;
+	int boot_mode = get_boot_mode();
+
+    if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	/* HW engineer requirement */
+	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN
+			|| boot_mode == MSM_BOOT_MODE__FACTORY)
+		return false;
+
+	if (gpio_is_valid(chg->ccdetect_gpio))
+		return true;
+
+	return false;
+}
+int oplus_ccdetect_support_check(void)
+{
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	int boot_mode = get_boot_mode();
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: g_oplus_chip not ready!\n", __func__);
+		return OPLUS_NOT_SUPPORT_CCDETECT;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN
+			|| boot_mode == MSM_BOOT_MODE__FACTORY) {
+			return OPLUS_SUPPORT_CCDETECT_IN_FTM_MODE;
+	}
+	if (gpio_is_valid(chg->ccdetect_gpio))
+		return OPLUS_SUPPORT_CCDETECT_NOT_FTM_MODE;
+
+	return OPLUS_NOT_SUPPORT_CCDETECT;
+}
+EXPORT_SYMBOL(oplus_ccdetect_support_check);
+static void oplus_ccdetect_irq_register(struct oplus_chg_chip *chip)
+{
+	int ret = 0;
+	struct smb_charger *chg = NULL;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	ret = devm_request_threaded_irq(chip->dev, chg->ccdetect_irq,
+			NULL, oplus_ccdetect_change_handler, IRQF_TRIGGER_FALLING
+			| IRQF_TRIGGER_RISING | IRQF_ONESHOT, "ccdetect-change", chip);
+	if (ret < 0) {
+		chg_err("Unable to request ccdetect-change irq: %d\n", ret);
+	}
+    pr_debug("%s: irq register\n", __func__);
+
+	ret = enable_irq_wake(chg->ccdetect_irq);
+	if (ret != 0) {
+		chg_err("enable_irq_wake: ccdetect_irq failed %d\n", ret);
+	}
+}
+#endif /* VENDOR_EDIT */
+#ifdef VENDOR_EDIT
+static bool oplus_usbtemp_check_is_gpio(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+
+	if (gpio_is_valid(chip->normalchg_gpio.dischg_gpio))
+		return true;
+
+	return false;
+}
+
+static int oplus_usbtemp_init(struct oplus_chg_chip *chip)
+{
+	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)) {
+		chg_err("get normalchg_gpio.pinctrl fail\n");
+		return -EINVAL;
+	}
+	chip->normalchg_gpio.usb_temp_adc_suspend =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "usb_temp_adc_suspend");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.usb_temp_adc_suspend)) {
+		chg_err("get usb_temp_adc_suspend fail\n");
+		return -EINVAL;
+	}
+	chip->normalchg_gpio.usb_temp_adc =
+			pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "usb_temp_adc");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.usb_temp_adc)) {
+		chg_err("get usb_temp_adc fail\n");
+		return -EINVAL;
+	} else {
+        pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.usb_temp_adc);
+	}
+
+	if(get_project() == 19691 || get_project() == 19651) {
+		chip->normalchg_gpio.usb_temp_adc_suspend_12 =
+				pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "usb_temp_adc_suspend_12");
+	   if (IS_ERR_OR_NULL(chip->normalchg_gpio.usb_temp_adc_suspend_12)) {
+		   chg_err("get usb_temp_adc_suspend_12 fail\n");
+		   return -EINVAL;
+	   }
+	   chip->normalchg_gpio.usb_temp_adc_12 =
+			   pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "usb_temp_adc_12");
+	   if (IS_ERR_OR_NULL(chip->normalchg_gpio.usb_temp_adc_12)) {
+		   chg_err("get usb_temp_adc_12 fail\n");
+		   return -EINVAL;
+	   } else {
+		   pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.usb_temp_adc_12);
+	   }
+	}
+	return 0;
+}
+
+bool oplus_usbtemp_check_is_support(void)
+{
+	if(oplus_usbtemp_check_is_gpio(g_oplus_chip) == true)
+		return true;
+	
+	chg_err("dischg return false\n");
+
+	return false;
+}
+
+static int oplus_get_usbtemp_volt(struct oplus_chg_chip *chip)
+{
+	int rc = 0;
+	int usbtemp_volt = 0;
+	struct qpnp_vadc_result results;
+
+	if (!chip->pmic_spmi.pm660_usbtemp_vadc_dev) {
+		chg_err("usbtemp_vadc_dev NULL\n");
+		return 0;
+	}
+
+	if(get_project() == 19651) {
+		/* just for 19651 gpio,other project need change channal  */
+		rc = qpnp_vadc_read(chip->pmic_spmi.pm660_usbtemp_vadc_dev, P_MUX4_1_1, &results);
+		if (rc) {
+			chg_err("unable to read usbtemp_vadc_dev gpio03 rc = %d\n", rc);
+			return 0;
+		}
+		chip->usbtemp_volt_r = (int)results.physical / 1000;
+		rc = qpnp_vadc_read(chip->pmic_spmi.pm660_usbtemp_vadc_dev, P_MUX10_1_1, &results);
+		if (rc) {
+			chg_err("unable to read usbtemp_vadc_dev gpio12 rc = %d\n", rc);
+		}
+		if (!chip->usbtemp_volt_l)
+			chip->usbtemp_volt_l = chip->usbtemp_volt_r;
+		else
+			chip->usbtemp_volt_l = (int)results.physical / 1000;
+
+		return chip->usbtemp_volt_r < chip->usbtemp_volt_l ? chip->usbtemp_volt_r : chip->usbtemp_volt_l;
+	} else if (get_project() == 19691) {
+		/* just for 19691 gpio,other project need change channal  */
+		rc = qpnp_vadc_read(chip->pmic_spmi.pm660_usbtemp_vadc_dev, P_MUX4_1_1, &results);
+		if (rc) {
+			chg_err("unable to read usbtemp_vadc_dev gpio03 rc = %d\n", rc);
+			return 0;
+		}
+		chip->usbtemp_volt_r = (int)results.physical / 1000;
+		rc = qpnp_vadc_read(chip->pmic_spmi.pm660_usbtemp_vadc_dev, P_MUX5_1_1, &results);
+		if (rc) {
+			chg_err("unable to read usbtemp_vadc_dev gpio12 rc = %d\n", rc);
+		}
+
+		/*if(pcb_version >= 1)*/
+			chip->usbtemp_volt_l = (int)results.physical / 1000;/*for evt and later*/
+		/*else */
+		/*	chip->usbtemp_volt_l = chip->usbtemp_volt_r;for T0*/
+		return chip->usbtemp_volt_r < chip->usbtemp_volt_l ? chip->usbtemp_volt_r : chip->usbtemp_volt_l;
+	} else {
+		rc = qpnp_vadc_read(chip->pmic_spmi.pm660_usbtemp_vadc_dev, P_MUX5_1_1, &results);
+		if (rc) {
+			chg_err("unable to read usbtemp_vadc_dev VADC_AMUX1_GPIO_PU2 rc = %d\n", rc);
+			return 0;
+		}
+
+		usbtemp_volt = (int)results.physical / 1000;
+		chip->usbtemp_volt_l = usbtemp_volt;
+		chip->usbtemp_volt_r = usbtemp_volt;
+
+		return usbtemp_volt;
+	}
+	return usbtemp_volt;
+}
+
+static int oplus_dischg_gpio_init(struct oplus_chg_chip *chip)
+{
+	if (!chip) {
+		chg_err("chip NULL\n");
+		return EINVAL;
+	}
+
+	chip->normalchg_gpio.pinctrl = devm_pinctrl_get(chip->dev);
+
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.pinctrl)) {
+		chg_err("get dischg_pinctrl fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.dischg_enable = pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "dischg_enable");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.dischg_enable)) {
+		chg_err("get dischg_enable fail\n");
+		return -EINVAL;
+	}
+
+	chip->normalchg_gpio.dischg_disable = pinctrl_lookup_state(chip->normalchg_gpio.pinctrl, "dischg_disable");
+	if (IS_ERR_OR_NULL(chip->normalchg_gpio.dischg_disable)) {
+		chg_err("get dischg_disable fail\n");
+		return -EINVAL;
+	}
+
+	pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.dischg_disable);
+
+	return 0;
+}
+
+#define USB_40C	40
+#define USB_50C	50
+#define USB_55C	53
+#define USB_57C	57
+#define USB_100C	100
+#define VBUS_VOLT_THRESHOLD	400
+#define USB_VBUS_SHORT_DISABLE_VOLT		509
+#define USB_VBUS_SHORT_ENABLE_VOLT		392
+#define MIN_MONITOR_INTERVAL	50 /*50ms*/
+#define MAX_MONITOR_INTERVAL	200 /*200ms*/
+#define RETRY_CNT_DELAY         5 /*ms*/
+#define VBUS_MONITOR_INTERVAL	3000 /*3s*/
+#define HIGH_TEMP_SHORT_CHECK_TIMEOUT 1000 /*ms*/
+static void get_usb_temp(struct oplus_chg_chip *chip)
+{
+	int i = 0;
+
+	for (i = ARRAY_SIZE(con_volt_18097) - 1; i >= 0; i--) {
+		if (con_volt_18097[i] >= chip->usbtemp_volt_r)
+			break;
+		else if (i == 0)
+			break;
+	}
+	chip->usb_temp_r = con_temp_18097[i]+1;
+
+	for (i = ARRAY_SIZE(con_volt_18097) - 1; i >= 0; i--) {
+		if (con_volt_18097[i] >= chip->usbtemp_volt_l)
+			break;
+		else if (i == 0)
+			break;
+	}
+	if(!chip->usb_temp_l)
+		chip->usb_temp_l = chip->usb_temp_r; /*for T0*/
+	else
+		chip->usb_temp_l = con_temp_18097[i]+1; /*for evt and later*/
+	/*WR for temperature value filter, use last value*/
+
+	/*chg_err("usbtemp: %d, %d\n", chip->usb_temp_r, chip->usb_temp_l);*/
+}
+
+#define USB_TEMP_HIGH	0x01 /*bit0*/
+#define USB_RESERVE1	0x02 /*bit1*/
+#define USB_RESERVE2	0x04 /*bit2*/
+#define USB_RESERVE3	0x08 /*bit3*/
+#define USB_RESERVE4	0x10 /*bit4*/
+#define USB_DONOT_USE	0x80000000 /*bit31*/
+
+static void oplus_set_usb_status(int status)
+{
+	usb_status = usb_status | status;
+}
+
+
+static int oplus_get_usb_status(void)
+{
+	return usb_status;
+}
+void oplus_set_otg_switch_status(bool value);
+static int oplus_usbtemp_monitor_main(void *data)
+{
+	int delay = 0;
+	static bool dischg_flag = false;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	static int count = 0;
+	static int total_count = 0;
+	static int last_usb_temp_r = 25;
+	static int current_temp_r = 25;
+	static int last_usb_temp_l = 25;
+	static int current_temp_l = 25;
+	int vbus_volt = 0, usbtemp_print = 0;
+	int retry_cnt = 3, i = 0;
+	int count_r = 1, count_l = 1;
+	#ifndef CONFIG_HIGH_TEMP_VERSION
+	union power_supply_propval pval;
+	#endif
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	#ifdef CONFIG_HIGH_TEMP_VERSION
+	dischg_flag = true;
+	pr_debug("%s: dischg_flag = true\n", __func__);
+	#endif
+
+	while (!kthread_should_stop() && dischg_flag == false) {
+		oplus_get_usbtemp_volt(chip);
+		get_usb_temp(chip);
+		vbus_volt = qpnp_get_prop_charger_voltage_now();
+
+		/*chg_err("dischg vbus_volt...[%d]\n", vbus_volt);*/
+		if ((chip->usb_temp_r < USB_40C)&&(chip->usb_temp_l < USB_40C)) {
+			delay = MAX_MONITOR_INTERVAL;
+	total_count = 10;
+	} else {
+		delay = MIN_MONITOR_INTERVAL;
+		total_count = 30;
+	}
+		if (chip->usb_temp_r > chip->usb_temp_l)
+			chip->usb_temp_l = chip->usb_temp_r;
+		if (usbtemp_print != chip->usb_temp_l)
+			chg_err("dischg usbtemp...[%d]\n", usbtemp_print);
+		usbtemp_print = chip->usb_temp_l;
+		if (((chip->usb_temp_r < USB_50C)&&(chip->usb_temp_l < USB_50C)) && vbus_volt < VBUS_VOLT_THRESHOLD) {
+			delay = VBUS_MONITOR_INTERVAL;
+		}
+		if ((USB_57C <= chip->usb_temp_r && chip->usb_temp_r < USB_100C)
+				|| (USB_57C <= chip->usb_temp_l && chip->usb_temp_l < USB_100C)) {
+			if (dischg_flag == false && vbus_volt > 3000) {
+				for (i = 1; i < retry_cnt; i++) {
+					mdelay(RETRY_CNT_DELAY);
+					oplus_get_usbtemp_volt(chip);
+					get_usb_temp(chip);
+					if (chip->usb_temp_r >= USB_57C)
+						count_r++;
+					if (chip->usb_temp_l >= USB_57C)
+						count_l++;
+				}
+
+				if (count_r >= retry_cnt || count_l >= retry_cnt) {
+					if (!IS_ERR_OR_NULL(chip->normalchg_gpio.dischg_enable)) {
+						dischg_flag = true;
+						chg_err("dischg enable1...[%d,%d]\n", chip->usb_temp_r, chip->usb_temp_l);
+						oplus_set_usb_status(USB_TEMP_HIGH);
+						#ifndef CONFIG_HIGH_TEMP_VERSION
+						/*chip->chg_ops->charger_suspend();*/
+						if (oplus_vooc_get_fastchg_started() == true) {
+							oplus_chg_set_chargerid_switch_val(0);
+							oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
+							oplus_vooc_reset_mcu();
+						} else if (chg->real_charger_type) {
+							smbchg_charging_disble();
+						}
+						oplus_set_otg_switch_status(false);
+						usleep_range(10000, 10000); /*wait for turn-off fastchg MOS*/
+						/*chip->chg_ops->charger_suspend();*/
+						pval.intval = 1;
+						power_supply_set_property(chg->batt_psy, POWER_SUPPLY_PROP_INPUT_SUSPEND, &pval);
+						usleep_range(20000, 20000); /*wait for turn-off fastchg MOS*/
+						#endif
+						#ifdef CONFIG_HIGH_TEMP_VERSION
+						chg_err(" CONFIG_HIGH_TEMP_VERSION enable here,do not set vbus down \n");
+						pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.dischg_disable);
+						#else
+						chg_err(" CONFIG_HIGH_TEMP_VERSION disabled \n");
+						pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.dischg_enable);
+						#endif
+					}
+				}
+				count_r = 1;
+				count_l = 1;
+			}
+			count = 0;
+			msleep(delay);
+		} else if ((((chip->usb_temp_r - chip->temperature/10) > 10) && (chip->usb_temp_r < USB_100C)) ||
+					(((chip->usb_temp_l - chip->temperature/10) > 10) && (chip->usb_temp_l < USB_100C))) {
+			if (dischg_flag == false && vbus_volt > 3000) {
+				if (count <= total_count) {
+					if (count == 0) {
+						last_usb_temp_r = chip->usb_temp_r;
+						last_usb_temp_l = chip->usb_temp_l;
+					} else {
+						current_temp_r = chip->usb_temp_r;
+						current_temp_l = chip->usb_temp_l;
+					}
+					if ((current_temp_r - last_usb_temp_r) >= 3 || (current_temp_l - last_usb_temp_l) >= 3) {
+						for (i = 1; i < retry_cnt; i++) {
+							mdelay(RETRY_CNT_DELAY);
+							oplus_get_usbtemp_volt(chip);
+							get_usb_temp(chip);
+							if ((chip->usb_temp_r - last_usb_temp_r) >= 3)
+								count_r++;
+							if ((chip->usb_temp_l - last_usb_temp_l) >= 3)
+								count_l++;
+						}
+						current_temp_r = chip->usb_temp_r;
+						current_temp_l = chip->usb_temp_l;
+						if (count_r >= retry_cnt || count_l >= retry_cnt) {
+							if (!IS_ERR_OR_NULL(chip->normalchg_gpio.dischg_enable)) {
+								dischg_flag = true;
+								chg_err("dischg enable3...,current_temp=[%d,%d],last_usb_temp=[%d,%d],last_usb_tempcount =%d\n",
+									current_temp_r, current_temp_l, last_usb_temp_r, last_usb_temp_l, count);
+								oplus_set_usb_status(USB_TEMP_HIGH);
+								#ifndef CONFIG_HIGH_TEMP_VERSION
+								/*chip->chg_ops->charger_suspend();*/
+								if (oplus_vooc_get_fastchg_started() == true) {
+									oplus_chg_set_chargerid_switch_val(0);
+									oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
+									oplus_vooc_reset_mcu();
+								} else if (chg->real_charger_type) {
+									smbchg_charging_disble();
+								}
+								oplus_set_otg_switch_status(false);
+								usleep_range(10000, 10000);/*wait for turn-off fastchg MOS*/
+								/*chip->chg_ops->charger_suspend();*/
+								pval.intval = 1;
+								power_supply_set_property(chg->batt_psy, POWER_SUPPLY_PROP_INPUT_SUSPEND, &pval);
+								usleep_range(20000, 20000);/*wait for turn-off fastchg MOS*/
+								#endif
+
+								chg_err("dischg enable3...,current_temp_l=%d,last_usb_temp_l=%d,current_temp_r=%d,last_usb_temp_r =%d\n",
+									current_temp_l, last_usb_temp_l, current_temp_r, last_usb_temp_r);
+								#ifdef CONFIG_HIGH_TEMP_VERSION
+								chg_err(" CONFIG_HIGH_TEMP_VERSION enable here,do not set vbus down \n");
+								pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.dischg_disable);
+								#else
+								chg_err(" CONFIG_HIGH_TEMP_VERSION disabled \n");
+								pinctrl_select_state(chip->normalchg_gpio.pinctrl, chip->normalchg_gpio.dischg_enable);
+								#endif
+							}
+						}
+						count_r = 1;
+						count_l = 1;
+					}
+					count++;
+					if (count > total_count) {
+						count = 0;
+					}
+				}
+			}
+			msleep(delay);
+		} else {
+			count = 0;
+			msleep(delay);
+			wait_event_interruptible(oplus_usbtemp_wq, qpnp_get_prop_charger_voltage_now() > 3000);
+		}
+	}
+
+	return 0;
+}
+
+static void oplus_usbtemp_thread_init(void)
+{
+	oplus_usbtemp_kthread =
+			kthread_run(oplus_usbtemp_monitor_main, 0, "usbtemp_kthread");
+	if (IS_ERR(oplus_usbtemp_kthread)) {
+		chg_err("failed to cread oplus_usbtemp_kthread\n");
+	}
+}
+
+void oplus_wake_up_usbtemp_thread(void)
+{
+	if (oplus_usbtemp_check_is_support() == true){
+		wake_up_interruptible(&oplus_usbtemp_wq);
+	}
+}
+#endif /*VENDOR_EDIT*/
+
+static int oplus_chg_parse_custom_dt(struct oplus_chg_chip *chip)
+{
+	int rc = 0;
+	struct device_node *node = chip->dev->of_node;
+	struct smb_charger *chg = &chip->pmic_spmi.smb2_chip->chg;
+	if (!node) {
+			pr_err("device tree node missing\n");
+			return -EINVAL;
+	}
+	
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip) {
+		g_oplus_chip->normalchg_gpio.chargerid_switch_gpio =
+				of_get_named_gpio(node, "qcom,chargerid_switch-gpio", 0);
+		if (g_oplus_chip->normalchg_gpio.chargerid_switch_gpio <= 0) {
+			chg_err("Couldn't read chargerid_switch-gpio rc = %d, chargerid_switch_gpio:%d\n",
+					rc, g_oplus_chip->normalchg_gpio.chargerid_switch_gpio);
+		} else {
+			if (gpio_is_valid(g_oplus_chip->normalchg_gpio.chargerid_switch_gpio)) {
+				rc = gpio_request(g_oplus_chip->normalchg_gpio.chargerid_switch_gpio, "charging-switch1-gpio");
+				if (rc) {
+					chg_err("unable to request chargerid_switch_gpio:%d\n", g_oplus_chip->normalchg_gpio.chargerid_switch_gpio);
+				} else {
+					smbchg_chargerid_switch_gpio_init(g_oplus_chip);
+				}
+			}
+			chg_err("chargerid_switch_gpio:%d\n", g_oplus_chip->normalchg_gpio.chargerid_switch_gpio);
+		}
+	}
+#endif /*VENDOR_EDIT*/
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip) {
+		g_oplus_chip->normalchg_gpio.dischg_gpio = of_get_named_gpio(node, "qcom,dischg-gpio", 0);
+		if (g_oplus_chip->normalchg_gpio.dischg_gpio <= 0) {
+			chg_err("Couldn't read qcom,dischg-gpio rc=%d, qcom,dischg-gpio:%d\n",
+				rc, g_oplus_chip->normalchg_gpio.dischg_gpio);
+		} else {
+			if (oplus_usbtemp_check_is_support() == true) {
+				if (gpio_is_valid(g_oplus_chip->normalchg_gpio.dischg_gpio)) {
+					rc = gpio_request(g_oplus_chip->normalchg_gpio.dischg_gpio, "dischg-gpio");
+					if (rc) {
+						chg_err("unable to request dischg-gpio:%d\n", g_oplus_chip->normalchg_gpio.dischg_gpio);
+					} else {
+						oplus_dischg_gpio_init(g_oplus_chip);
+					}
+				}
+			}
+			chg_err("dischg-gpio:%d\n", g_oplus_chip->normalchg_gpio.dischg_gpio);
+		}
+
+		if(get_project() == 19691 || get_project() == 19651) {
+			oplus_usbtemp_init(g_oplus_chip);
+		}
+	}
+#endif /*VENDOR_EDIT*/
+	
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip) {
+		g_oplus_chip->normalchg_gpio.ship_gpio =
+				of_get_named_gpio(node, "qcom,ship-gpio", 0);
+		if (g_oplus_chip->normalchg_gpio.ship_gpio <= 0) {
+			chg_err("Couldn't read qcom,ship-gpio rc = %d, qcom,ship-gpio:%d\n",
+					rc, g_oplus_chip->normalchg_gpio.ship_gpio);
+		} else {
+			if (oplus_ship_check_is_gpio(g_oplus_chip) == true) {
+				rc = gpio_request(g_oplus_chip->normalchg_gpio.ship_gpio, "ship-gpio");
+				if (rc) {
+					chg_err("unable to request ship-gpio:%d\n",
+							g_oplus_chip->normalchg_gpio.ship_gpio);
+				} else {
+					oplus_ship_gpio_init(g_oplus_chip);
+					if (rc)
+						chg_err("unable to init ship-gpio:%d\n", g_oplus_chip->normalchg_gpio.ship_gpio);
+				}
+			}
+			chg_err("ship-gpio:%d\n", g_oplus_chip->normalchg_gpio.ship_gpio);
+		}
+	}
+#endif /*VENDOR_EDIT*/
+	
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip) {
+		g_oplus_chip->normalchg_gpio.shortc_gpio =
+				of_get_named_gpio(node, "qcom,shortc-gpio", 0);
+		if (g_oplus_chip->normalchg_gpio.shortc_gpio <= 0) {
+			chg_err("Couldn't read qcom,shortc-gpio rc = %d, qcom,shortc-gpio:%d\n",
+					rc, g_oplus_chip->normalchg_gpio.shortc_gpio);
+		} else {
+			if (oplus_shortc_check_is_gpio(g_oplus_chip) == true) {
+				rc = gpio_request(g_oplus_chip->normalchg_gpio.shortc_gpio, "shortc-gpio");
+				if (rc) {
+					chg_err("unable to request shortc-gpio:%d\n",
+							g_oplus_chip->normalchg_gpio.shortc_gpio);
+				} else {
+					oplus_shortc_gpio_init(g_oplus_chip);
+					if (rc)
+						chg_err("unable to init ship-gpio:%d\n", g_oplus_chip->normalchg_gpio.ship_gpio);
+				}
+			}
+			chg_err("shortc-gpio:%d\n", g_oplus_chip->normalchg_gpio.shortc_gpio);
+		}
+	}
+#endif /* VENDOR_EDIT */
+#ifdef VENDOR_EDIT
+    if (chip) {
+        chg->ccdetect_gpio = of_get_named_gpio(node, "qcom,ccdetect-gpio", 0);
+        if (chg->ccdetect_gpio <= 0) {
+            chg_err("Couldn't read qcom,ccdetect-gpio rc=%d, qcom,ccdetect-gpio:%d\n",
+                    rc, chg->ccdetect_gpio);
+        } else {
+            if (oplus_ccdetect_check_is_gpio(chip) == true) {
+                rc = gpio_request(chg->ccdetect_gpio, "ccdetect-gpio");
+                if (rc) {
+                    chg_err("unable to request ccdetect-gpio:%d\n", chg->ccdetect_gpio);
+                } else {
+                    rc = oplus_ccdetect_gpio_init(chip);
+                    if (rc)
+                        chg_err("unable to init ccdetect-gpio:%d\n", chg->ccdetect_gpio);
+                    else
+                        oplus_ccdetect_irq_init(chip);
+                }
+            }
+            chg_err("ccdetect-gpio:%d\n", chg->ccdetect_gpio);
+        }
+    }
+#endif /*VENDOR_EDIT*/
+	return rc;
+
+}
+
+#ifndef VENDOR_EDIT
 #define MICRO_1P5A		1500000
+#else
+#define MICRO_1P5A		1000000
+#endif
+
 #define MICRO_P1A		100000
 #define OTG_DEFAULT_DEGLITCH_TIME_MS	50
 #define MIN_WD_BARK_TIME		16
@@ -207,6 +1315,7 @@ module_param_named(
 #define BITE_WDOG_TIMEOUT_8S		0x3
 #define BARK_WDOG_TIMEOUT_MASK		GENMASK(3, 2)
 #define BARK_WDOG_TIMEOUT_SHIFT		2
+
 static int smb2_parse_dt(struct smb2 *chip)
 {
 	struct smb_charger *chg = &chip->chg;
@@ -226,7 +1335,14 @@ static int smb2_parse_dt(struct smb2 *chip)
 
 	chg->sw_jeita_enabled = of_property_read_bool(node,
 				"qcom,sw-jeita-enable");
+#ifdef VENDOR_EDIT
+	rc = of_property_read_u32(node,"qcom,charger_id_num",
+	                &chg->charger_id_num);
+	if (rc < 0) {
+		chg->charger_id_num = 0;
+    }
 
+#endif
 	rc = of_property_read_u32(node, "qcom,wd-bark-time-secs",
 					&chip->dt.wd_bark_time);
 	if (rc < 0 || chip->dt.wd_bark_time < MIN_WD_BARK_TIME)
@@ -328,7 +1444,11 @@ static int smb2_parse_dt(struct smb2 *chip)
 	chg->use_extcon = of_property_read_bool(node,
 						"qcom,use-extcon");
 
-	chg->dcp_icl_ua = chip->dt.usb_icl_ua;
+#ifndef VENDOR_EDIT
+		chg->dcp_icl_ua = chip->dt.usb_icl_ua;
+#else
+		chg->dcp_icl_ua = -EINVAL;
+#endif
 
 	chg->suspend_input_on_debug_batt = of_property_read_bool(node,
 					"qcom,suspend-input-on-debug-batt");
@@ -344,8 +1464,8 @@ static int smb2_parse_dt(struct smb2 *chip)
 	chg->fcc_stepper_enable = of_property_read_bool(node,
 					"qcom,fcc-stepping-enable");
 
-	chg->ufp_only_mode = of_property_read_bool(node,
-					"qcom,ufp-only-mode");
+	chg->arb_monitor_enable = of_property_read_bool(node,
+					"qcom,arb_monitor_enable");
 
 	return 0;
 }
@@ -353,6 +1473,26 @@ static int smb2_parse_dt(struct smb2 *chip)
 /************************
  * USB PSY REGISTRATION *
  ************************/
+int smblib_get_prop_batt_charge_counter(struct smb_charger *chg,
+                         union power_supply_propval *val)
+{
+        int rc;
+    
+#ifdef VENDOR_EDIT
+	struct oplus_chg_chip *chip = g_oplus_chip;
+        if (!chip) {
+            val->intval = chip->batt_rm;
+            return 0;
+        }
+#else
+        if (!chg->bms_psy)
+            return -EINVAL;
+#endif
+    
+        rc = power_supply_get_property(chg->bms_psy,
+                           POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
+        return rc;
+}
 
 static enum power_supply_property smb2_usb_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
@@ -381,7 +1521,162 @@ static enum power_supply_property smb2_usb_props[] = {
 	POWER_SUPPLY_PROP_SDP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CONNECTOR_TYPE,
 	POWER_SUPPLY_PROP_MOISTURE_DETECTED,
+#ifdef VENDOR_EDIT
+	POWER_SUPPLY_PROP_OTG_SWITCH,
+	POWER_SUPPLY_PROP_OTG_ONLINE,
+	POWER_SUPPLY_PROP_FAST_CHG_TYPE,
+#endif
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	POWER_SUPPLY_PROP_USB_STATUS,
+	POWER_SUPPLY_PROP_USBTEMP_VOLT_L,
+	POWER_SUPPLY_PROP_USBTEMP_VOLT_R,
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 };
+
+#ifdef VENDOR_EDIT
+/**************************************************************
+ * bit[0]=0: NO standard typec device/cable connected(ccdetect gpio in high level)
+ * bit[0]=1: standard typec device/cable connected(ccdetect gpio in low level)
+ * bit[1]=0: NO OTG typec device/cable connected
+ * bit[1]=1: OTG typec device/cable connected
+ **************************************************************/
+#define DISCONNECT						0
+#define STANDARD_TYPEC_DEV_CONNECT	BIT(0)
+#define OTG_DEV_CONNECT				BIT(1)
+
+bool oplus_get_otg_switch_status(void)
+{
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+	if (oplus_ccdetect_check_is_gpio(chip) != true) {
+        return oplus_get_otg_switch_status_dwc3();
+    }
+
+	return chip->otg_switch;
+}
+
+static int oplus_get_otg_online_status(void)
+{
+	union power_supply_propval val;
+	int ret;
+	int online = 0;
+	int level = 0;
+	int typec_otg = 0;
+	static int pre_level = 1;
+	static int pre_typec_otg = 0;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return false;
+	}
+
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	if (oplus_ccdetect_check_is_gpio(chip) == true) {
+		level = gpio_get_value(chg->ccdetect_gpio);
+		if (level != gpio_get_value(chg->ccdetect_gpio)) {
+			pr_debug("[OPLUS_CHG][%s]: ccdetect_gpio is unstable, try again...\n", __func__);
+			usleep_range(5000, 5100);
+			level = gpio_get_value(chg->ccdetect_gpio);
+		}
+	} else {
+        return oplus_get_otg_online_status_dwc3();
+        
+    }
+
+	online = (level == 1) ? DISCONNECT : STANDARD_TYPEC_DEV_CONNECT;
+
+	ret = power_supply_get_property(chg->usb_psy, POWER_SUPPLY_PROP_TYPEC_MODE, &val);
+	if (ret) {
+		pr_debug("%s: Unable to read USB TYPEC_MODE\n", __func__);
+		val.intval = 0;
+	}
+	if (val.intval >= POWER_SUPPLY_TYPEC_SINK
+			&& val.intval <= POWER_SUPPLY_TYPEC_POWERED_CABLE_ONLY) {
+		typec_otg = 1;
+	} else {
+		typec_otg = 0;
+	}
+	online = online | ((typec_otg == 1) ? OTG_DEV_CONNECT : DISCONNECT);
+
+	if ((pre_level ^ level) || (pre_typec_otg ^ typec_otg)) {
+		pre_level = level;
+		pre_typec_otg = typec_otg;
+		pr_debug("[OPLUS_CHG][%s]: gpio[%s], c-otg[%d], otg_online[%d]\n",
+				__func__, level ? "H" : "L", typec_otg, online);
+	}
+
+	chip->otg_online = online;
+	return chip->otg_online;
+}
+extern int oplus_set_dpdm_status(int status);
+void oplus_set_otg_switch_status(bool value)
+{
+	int level = 0;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	if(oplus_ccdetect_support_check() == OPLUS_SUPPORT_CCDETECT_IN_FTM_MODE)
+	{
+		pr_debug("[OPLUS_CHG][%s]: ccdetect is in FTM mode, enable otg!\n", __func__);
+		value = true;
+	}
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if((qpnp_get_prop_charger_voltage_now() > 4000) && oplus_chg_is_usb_present() && (value == true)) {
+		chip->otg_switch = false;
+		otg_count = true;
+		pr_debug("%s: usbin when otg_switch charger_type = %d,value =%d \n", __func__, chg->real_charger_type, value);
+		return;
+	}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/09/19,Add for charging_otg */
+	if(get_project() != 18621) {
+		/*boot-up with newman OTG connected, android will set persist.sys.oplus.otg_support, so...*/
+		if (oplus_ccdetect_check_is_gpio(chip) == true) {
+			chip->otg_switch = !!value;
+			level = gpio_get_value(chg->ccdetect_gpio);
+			if (level != 1) {
+				pr_debug("[OPLUS_CHG][%s]: gpio[%s], should set, return\n", __func__, level ? "H" : "L");
+				return;
+			}
+		} else {
+			oplus_set_otg_switch_status_dwc3(value);
+			return;
+		}
+	} else {
+		level = gpio_get_value(chg->ccdetect_gpio);
+		if(chip->otg_switch == value)
+		return;
+	}
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
+
+	chip->otg_switch = !!value;
+	if (value) {
+        oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGIN);
+		oplus_ccdetect_enable();
+	} else {
+        oplus_set_dpdm_status(POWER_SUPPLY_TYPEC_PLUGOUT);
+		oplus_ccdetect_disable();
+	}
+	pr_debug("[OPLUS_CHG][%s]: otg_switch=%d, otg_online=%d\n",
+			__func__, chip->otg_switch, chip->otg_online);
+}
+#endif /* VENDOR_EDIT */
+
+#ifdef VENDOR_EDIT
+static bool use_present_status = false;
+#endif
 
 static int smb2_usb_get_prop(struct power_supply *psy,
 		enum power_supply_property psp,
@@ -399,7 +1694,15 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 			rc = smblib_get_prop_usb_present(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
+#ifdef VENDOR_EDIT
+		if (use_present_status)
+			rc = smblib_get_prop_usb_present(chg, val);
+		else
+			rc = smblib_get_prop_usb_online(chg, val);
+#else
 		rc = smblib_get_prop_usb_online(chg, val);
+#endif
+
 		if (!val->intval)
 			break;
 
@@ -456,6 +1759,13 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 		else
 			rc = smblib_get_prop_typec_cc_orientation(chg, val);
 		break;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		val->intval = get_client_vote(chg->fcc_votable,
+					      FG_ESR_VOTER);
+		break;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		break;
 	case POWER_SUPPLY_PROP_PD_ALLOWED:
 		rc = smblib_get_prop_pd_allowed(chg, val);
 		break;
@@ -506,6 +1816,39 @@ static int smb2_usb_get_prop(struct power_supply *psy,
 		val->intval = get_client_vote(chg->disable_power_role_switch,
 					      MOISTURE_VOTER);
 		break;
+
+#ifdef VENDOR_EDIT
+	case POWER_SUPPLY_PROP_OTG_SWITCH:
+		val->intval = oplus_get_otg_switch_status();
+		break;
+	case POWER_SUPPLY_PROP_OTG_ONLINE:
+		val->intval = oplus_get_otg_online_status();
+		break;
+	case POWER_SUPPLY_PROP_FAST_CHG_TYPE:
+		if(((oplus_vooc_get_fastchg_started() == true) ||
+			(oplus_vooc_get_fastchg_dummy_started() == true))&&
+			(g_oplus_chip->vbatt_num == 1)&&(oplus_vooc_get_fast_chg_type() == FASTCHG_CHARGER_TYPE_UNKOWN)){
+			val->intval = CHARGER_SUBTYPE_FASTCHG_VOOC;
+		}else{
+			val->intval = oplus_vooc_get_fast_chg_type();
+		}
+		break;	
+#endif /*VENDOR_EDIT*/
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	case POWER_SUPPLY_PROP_USB_STATUS:
+		val->intval = oplus_get_usb_status();
+		break;
+	case POWER_SUPPLY_PROP_USBTEMP_VOLT_L:
+		val->intval = g_oplus_chip->usbtemp_volt_l;
+		break;
+	case POWER_SUPPLY_PROP_USBTEMP_VOLT_R:
+		val->intval = g_oplus_chip->usbtemp_volt_r;
+		break;
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+	case POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE:
+		val->intval = chg->fcc_stepper_enable;
+		break;
+
 	default:
 		pr_err("get prop %d is not supported in usb\n", psp);
 		rc = -EINVAL;
@@ -527,7 +1870,11 @@ static int smb2_usb_set_prop(struct power_supply *psy,
 	int rc = 0;
 
 	mutex_lock(&chg->lock);
+#ifdef VENDOR_EDIT
+	if (!chg->typec_present && psp != POWER_SUPPLY_PROP_OTG_SWITCH) {
+#else
 	if (!chg->typec_present) {
+#endif
 		switch (psp) {
 		case POWER_SUPPLY_PROP_MOISTURE_DETECTED:
 			vote(chg->disable_power_role_switch, MOISTURE_VOTER,
@@ -576,6 +1923,11 @@ static int smb2_usb_set_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_SDP_CURRENT_MAX:
 		rc = smblib_set_prop_sdp_current_max(chg, val);
 		break;
+#ifdef VENDOR_EDIT
+	case POWER_SUPPLY_PROP_OTG_SWITCH:
+		oplus_set_otg_switch_status(!!val->intval);
+		break;
+#endif
 	default:
 		pr_err("set prop %d is not supported\n", psp);
 		rc = -EINVAL;
@@ -593,6 +1945,10 @@ static int smb2_usb_prop_is_writeable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CTM_CURRENT_MAX:
 		return 1;
+#ifdef VENDOR_EDIT
+	case POWER_SUPPLY_PROP_OTG_SWITCH:
+		return 1;
+#endif
 	default:
 		break;
 	}
@@ -606,7 +1962,11 @@ static int smb2_init_usb_psy(struct smb2 *chip)
 	struct smb_charger *chg = &chip->chg;
 
 	chg->usb_psy_desc.name			= "usb";
+#ifndef VENDOR_EDIT
 	chg->usb_psy_desc.type			= POWER_SUPPLY_TYPE_USB_PD;
+#else
+	chg->usb_psy_desc.type			= POWER_SUPPLY_TYPE_UNKNOWN;
+#endif
 	chg->usb_psy_desc.properties		= smb2_usb_props;
 	chg->usb_psy_desc.num_properties	= ARRAY_SIZE(smb2_usb_props);
 	chg->usb_psy_desc.get_property		= smb2_usb_get_prop;
@@ -649,13 +2009,21 @@ static int smb2_usb_port_get_prop(struct power_supply *psy,
 		val->intval = POWER_SUPPLY_TYPE_USB;
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
+#ifdef VENDOR_EDIT
+		if (use_present_status)
+			rc = smblib_get_prop_usb_present(chg, val);
+		else
+			rc = smblib_get_prop_usb_online(chg, val);
+#else
 		rc = smblib_get_prop_usb_online(chg, val);
+#endif
 		if (!val->intval)
 			break;
 
 		if (((chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_DEFAULT)
 		   || (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB))
-			&& (chg->real_charger_type == POWER_SUPPLY_TYPE_USB))
+			&& ((chg->real_charger_type == POWER_SUPPLY_TYPE_USB) 
+			  || (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP)))
 			val->intval = 1;
 		else
 			val->intval = 0;
@@ -867,6 +2235,7 @@ static int smb2_init_usb_main_psy(struct smb2 *chip)
 /*************************
  * DC PSY REGISTRATION   *
  *************************/
+#ifndef VENDOR_EDIT
 
 static enum power_supply_property smb2_dc_props[] = {
 	POWER_SUPPLY_PROP_INPUT_SUSPEND,
@@ -977,6 +2346,55 @@ static int smb2_init_dc_psy(struct smb2 *chip)
 
 	return 0;
 }
+#endif /* VENDOR_EDIT */
+
+
+#ifdef VENDOR_EDIT
+/*************************
+ * AC PSY REGISTRATION *
+ *************************/
+static enum power_supply_property ac_props[] = {
+ /*oplus own ac props*/
+	POWER_SUPPLY_PROP_ONLINE,
+};
+
+static int smb2_ac_get_property(struct power_supply *psy,
+	enum power_supply_property psp,
+	union power_supply_propval *val)
+{
+	int rc = 0;
+
+    rc = oplus_ac_get_property(psy, psp, val);
+
+	return rc;
+}
+
+static const struct power_supply_desc ac_psy_desc = {
+	.name = "ac",
+	.type = POWER_SUPPLY_TYPE_MAINS,
+	.properties = ac_props,
+	.num_properties = ARRAY_SIZE(ac_props),
+	.get_property = smb2_ac_get_property,
+};
+
+static int smb2_init_ac_psy(struct smb2 *chip)
+{
+	struct power_supply_config ac_cfg = {};
+	struct smb_charger *chg = &chip->chg;
+
+	ac_cfg.drv_data = chip;
+	ac_cfg.of_node = chg->dev->of_node;
+	chg->ac_psy = devm_power_supply_register(chg->dev,
+						  &ac_psy_desc,
+						  &ac_cfg);
+	if (IS_ERR(chg->ac_psy)) {
+		pr_err("Couldn't register AC power supply\n");
+		return PTR_ERR(chg->ac_psy);
+	}
+
+	return 0;
+}
+#endif /* VENDOR_EDIT */
 
 /*************************
  * BATT PSY REGISTRATION *
@@ -1012,12 +2430,73 @@ static enum power_supply_property smb2_batt_props[] = {
 	POWER_SUPPLY_PROP_DP_DM,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
+#ifdef VENDOR_EDIT
+    /*oplus own battery props*/
+        POWER_SUPPLY_PROP_STATUS,
+        POWER_SUPPLY_PROP_HEALTH,
+        POWER_SUPPLY_PROP_PRESENT,
+        POWER_SUPPLY_PROP_TECHNOLOGY,
+        POWER_SUPPLY_PROP_CAPACITY,
+        POWER_SUPPLY_PROP_TEMP,
+        POWER_SUPPLY_PROP_VOLTAGE_NOW,
+        POWER_SUPPLY_PROP_VOLTAGE_MIN,
+        POWER_SUPPLY_PROP_CURRENT_NOW,
+    
+        POWER_SUPPLY_PROP_CHARGE_NOW,
+        POWER_SUPPLY_PROP_AUTHENTICATE,
+        POWER_SUPPLY_PROP_CHARGE_TIMEOUT,
+        POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY,
+        POWER_SUPPLY_PROP_FAST_CHARGE,
+        POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE,
+        POWER_SUPPLY_PROP_BATTERY_FCC,
+        POWER_SUPPLY_PROP_BATTERY_SOH,
+        POWER_SUPPLY_PROP_BATTERY_CC,
+        POWER_SUPPLY_PROP_BATTERY_RM,
+        POWER_SUPPLY_PROP_BATTERY_NOTIFY_CODE,
+        POWER_SUPPLY_PROP_ADAPTER_FW_UPDATE,
+        POWER_SUPPLY_PROP_VOOCCHG_ING,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
+#ifdef CONFIG_OPLUS_CHIP_SOC_NODE
+	POWER_SUPPLY_PROP_CHIP_SOC,
+#endif
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
+#ifdef CONFIG_OPLUS_CHECK_CHARGERID_VOLT
+        POWER_SUPPLY_PROP_CHARGERID_VOLT,
+#endif
+#ifdef CONFIG_OPLUS_SHIP_MODE_SUPPORT
+        POWER_SUPPLY_PROP_SHIP_MODE,
+#endif
 	POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE,
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+#ifdef CONFIG_OPLUS_SHORT_USERSPACE
+        POWER_SUPPLY_PROP_SHORT_C_LIMIT_CHG,
+        POWER_SUPPLY_PROP_SHORT_C_LIMIT_RECHG,
+        POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
+        POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
+#else
+        POWER_SUPPLY_PROP_SHORT_C_BATT_UPDATE_CHANGE,
+        POWER_SUPPLY_PROP_SHORT_C_BATT_IN_IDLE,
+        POWER_SUPPLY_PROP_SHORT_C_BATT_CV_STATUS,
+#endif//CONFIG_OPLUS_SHORT_USERSPACE
+#endif
+#ifdef CONFIG_OPLUS_SHORT_HW_CHECK
+        POWER_SUPPLY_PROP_SHORT_C_HW_FEATURE,
+        POWER_SUPPLY_PROP_SHORT_C_HW_STATUS,
+#endif
+#ifdef CONFIG_OPLUS_SHORT_IC_CHECK
+        POWER_SUPPLY_PROP_SHORT_C_IC_OTP_STATUS,
+        POWER_SUPPLY_PROP_SHORT_C_IC_VOLT_THRESH,
+        POWER_SUPPLY_PROP_SHORT_C_IC_OTP_VALUE,
+#endif
+        POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+#ifdef OPLUS_CHG_SUSPEND_UI_SOC_OPT
+	POWER_SUPPLY_PROP_SOC_AJUST,
+#endif
+#endif//VENDOR_EDIT
+	POWER_SUPPLY_PROP_COOL_DOWN,
 };
 
 static int smb2_batt_get_prop(struct power_supply *psy,
@@ -1026,9 +2505,11 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 {
 	struct smb_charger *chg = power_supply_get_drvdata(psy);
 	int rc = 0;
-	union power_supply_propval pval = {0, };
-
+#ifndef VENDOR_EDIT
+        union power_supply_propval pval = {0, };
+#endif
 	switch (psp) {
+#ifndef VENDOR_EDIT
 	case POWER_SUPPLY_PROP_STATUS:
 		rc = smblib_get_prop_batt_status(chg, val);
 		break;
@@ -1041,21 +2522,26 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
 		val->intval = !get_effective_result(chg->chg_disable_votable);
 		break;
+#endif
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
 		rc = smblib_get_prop_input_suspend(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		rc = smblib_get_prop_batt_charge_type(chg, val);
 		break;
+#ifndef VENDOR_EDIT
 	case POWER_SUPPLY_PROP_CAPACITY:
 		rc = smblib_get_prop_batt_capacity(chg, val);
 		break;
+#endif
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 		rc = smblib_get_prop_system_temp_level(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
 		rc = smblib_get_prop_system_temp_level_max(chg, val);
 		break;
+#ifndef VENDOR_EDIT
+    /* CHARGER_TEMP and CHARGER_TEMP_MAX is dependent on FG and only for HVDCP */
 	case POWER_SUPPLY_PROP_CHARGER_TEMP:
 		/* do not query RRADC if charger is not present */
 		rc = smblib_get_prop_usb_present(chg, &pval);
@@ -1069,6 +2555,12 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGER_TEMP_MAX:
 		rc = smblib_get_prop_charger_temp_max(chg, val);
 		break;
+#else
+        case POWER_SUPPLY_PROP_CHARGER_TEMP:
+        case POWER_SUPPLY_PROP_CHARGER_TEMP_MAX:
+            val->intval = -1;
+            break;
+#endif
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMITED:
 		rc = smblib_get_prop_input_current_limited(chg, val);
 		break;
@@ -1128,25 +2620,59 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 		val->intval = 0;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-	case POWER_SUPPLY_PROP_CHARGE_FULL:
-	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+#ifdef VENDOR_EDIT
+/*zmlin@BSP.CHG.Basic 2019/11/04 mod for cts*/
+	/*rc = smblib_get_prop_from_bms(chg, psp, val);*/
+        val->intval = g_oplus_chip->ui_soc * g_oplus_chip->batt_capacity_mah * 1000 / 100;
+		break;
+#endif
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+#ifndef VENDOR_EDIT
+/*zhijie li@BSP.CHG.Basic 2019/04/12 lzj delete for charger*/	
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 	case POWER_SUPPLY_PROP_TEMP:
-	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
+#endif
 		rc = smblib_get_prop_from_bms(chg, psp, val);
 		break;
+		
+#ifdef VENDOR_EDIT
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		rc = smblib_get_prop_input_current_settled(chg, val);
+		break;
+#endif
+
+#ifndef VENDOR_EDIT
+/*zhijie li@BSP.CHG.Basic 2019/04/12 lzj delete for charger*/
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		rc = smblib_get_prop_from_bms(chg, psp, val);
 		if (!rc)
 			val->intval *= (-1);
 		break;
+#endif	
 	case POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE:
 		val->intval = chg->fcc_stepper_enable;
 		break;
+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+		val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		if (g_oplus_chip && (g_oplus_chip->ui_soc == 0)) {
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
+			chg_err("bat pro POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL, should shutdown!!!\n");
+		}
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		if (g_oplus_chip) {
+			val->intval = g_oplus_chip->batt_fcc * 1000;
+		}
+		break;
+	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
+		val->intval = 0;
+		break;
 	default:
-		pr_err("batt power supply prop %d not supported\n", psp);
-		return -EINVAL;
+//#ifdef VENDOR_EDIT
+         /*oplus own battery props*/
+		rc = oplus_battery_get_property(psy, psp, val);
+//#endif
 	}
 
 	if (rc < 0) {
@@ -1249,7 +2775,10 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 		power_supply_changed(chg->batt_psy);
 		break;
 	default:
-		rc = -EINVAL;
+	#ifdef VENDOR_EDIT
+	/*oplus own battery props*/
+		rc = oplus_battery_set_property(psy, prop, val);
+	#endif
 	}
 
 	return rc;
@@ -1258,6 +2787,7 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 static int smb2_batt_prop_is_writeable(struct power_supply *psy,
 		enum power_supply_property psp)
 {
+        int rc = 0;
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
@@ -1273,10 +2803,14 @@ static int smb2_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_DIE_HEALTH:
 		return 1;
 	default:
+#ifdef VENDOR_EDIT
+	/*oplus own battery props*/
+            rc = oplus_battery_property_is_writeable(psy, psp);
+#endif
 		break;
 	}
 
-	return 0;
+	return rc;
 }
 
 static const struct power_supply_desc batt_psy_desc = {
@@ -1307,6 +2841,35 @@ static int smb2_init_batt_psy(struct smb2 *chip)
 
 	return rc;
 }
+
+#ifdef VENDOR_EDIT
+/*oplus own battery props*/
+static int oplus_power_supply_init(struct smb2 *chip)
+{
+    int rc = 0;
+
+    rc = smb2_init_ac_psy(chip);
+    if (rc < 0) {
+        pr_err("Couldn't initialize ac psy rc=%d\n", rc);
+        return rc;
+    }
+//kong
+    rc = smb2_init_batt_psy(chip);
+    if (rc < 0) {
+        pr_err("Couldn't initialize batt psy rc=%d\n", rc);
+        return rc;
+    }
+
+//kong
+    rc = smb2_init_usb_psy(chip);
+    if (rc < 0) {
+        pr_err("Couldn't initialize usb psy rc=%d\n", rc);
+       return rc;
+    }
+
+    return rc;
+}
+#endif /* VENDOR_EDIT */
 
 /******************************
  * VBUS REGULATOR REGISTRATION *
@@ -1575,6 +3138,111 @@ static int smb2_disable_typec(struct smb_charger *chg)
 
 	return rc;
 }
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/09/19,Add for charging_otg */
+void check_otg_is_in(void)
+{
+	int level;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	level = gpio_get_value(chg->ccdetect_gpio);
+	pr_err("%s: level=%d\n", __func__, level);
+	if (level != 1) {
+		smblib_notify_usb_host(chg, true);
+		chg->otg_present = true;
+	} else {
+		smblib_notify_usb_host(chg, false);
+		chg->otg_present = false;
+	}
+}
+
+static void otg_enable_pmic_id_value (void)
+{
+	int rc;
+	u8 stat;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+	pr_debug("[OPLUS_CHG][%s]: ccdetect_active\n", __func__);
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* Liu.Yong@BSP.CHG.Basic,charging_bsp 2019/04/30,Add for charging_otg */
+	if(get_project() == 18621) {
+		pinctrl_select_state(chg->ccdetect_pinctrl, chg->ccdetect_active);
+		check_otg_is_in();
+		return;
+	}
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
+
+	/* set DRP mode */
+	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
+			TYPEC_POWER_ROLE_CMD_MASK, 0x0); /*bit[2:0]=0*/
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't clear 0x1368[0] rc=%d\n", __func__, rc);
+	}
+
+	rc = smblib_read(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG, &stat);
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't read 0x1368 rc=%d\n", __func__, rc);
+	} else {
+		pr_debug("[OPLUS_CHG][%s]: reg0x1368[0x%x], bit[2:0]=0(DRP)\n", __func__, stat);
+	}
+}
+
+static void otg_disable_pmic_id_value (void)
+{
+	int rc;
+	u8 stat;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		pr_debug("[OPLUS_CHG][%s]: smb2_chg not ready!\n", __func__);
+		return;
+	}
+	pr_debug("[OPLUS_CHG][%s]: ccdetect_sleep\n", __func__);
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/09/19,Add for charging_otg */
+	if(get_project() == 18621) {
+		pinctrl_select_state(chg->ccdetect_pinctrl, chg->ccdetect_sleep);
+		check_otg_is_in();
+		return;
+	}
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
+
+	/* set sink mode only */
+	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
+			TYPEC_POWER_ROLE_CMD_MASK, UFP_EN_CMD_BIT); /*bit[2:0]=0x4*/
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't set 0x1368[2] rc=%d\n", __func__, rc);
+	}
+
+	rc = smblib_read(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG, &stat);
+	if (rc < 0) {
+		pr_debug("[OPLUS_CHG][%s]: Couldn't read 0x1368 rc=%d\n", __func__, rc);
+	} else {
+		pr_debug("[OPLUS_CHG][%s]: reg0x1368[0x%x], bit[2:0]=4(UFP)\n", __func__, stat);
+	}
+
+}
+
+void otg_enable_id_value (void)
+{
+	otg_enable_pmic_id_value();
+}
+
+void otg_disable_id_value (void)
+{
+	otg_disable_pmic_id_value();
+}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 
 static int smb2_init_hw(struct smb2 *chip)
 {
@@ -1628,6 +3296,9 @@ static int smb2_init_hw(struct smb2 *chip)
 		pr_err("Couldn't set otg current limit rc=%d\n", rc);
 		return rc;
 	}
+#ifdef VENDOR_EDIT
+	smblib_masked_write(chg, BAT_UVLO_THRESHOLD_CFG_REG, BAT_UVLO_THRESHOLD_MASK, 0x3);
+#endif
 
 	chg->boost_threshold_ua = chip->dt.boost_threshold_ua;
 
@@ -1669,6 +3340,16 @@ static int smb2_init_hw(struct smb2 *chip)
 	 * AICL configuration:
 	 * start from min and AICL ADC disable
 	 */
+#ifdef VENDOR_EDIT
+	rc = smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
+			SUSPEND_ON_COLLAPSE_USBIN_BIT | USBIN_AICL_START_AT_MAX_BIT
+				| USBIN_AICL_ADC_EN_BIT | USBIN_AICL_RERUN_EN_BIT, USBIN_AICL_RERUN_EN_BIT);
+	if (rc < 0) {
+		dev_err(chg->dev, "Couldn't configure AICL rc=%d\n", rc);
+		return rc;
+	}
+#else
+
 	rc = smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
 			USBIN_AICL_START_AT_MAX_BIT
 				| USBIN_AICL_ADC_EN_BIT, 0);
@@ -1676,7 +3357,7 @@ static int smb2_init_hw(struct smb2 *chip)
 		dev_err(chg->dev, "Couldn't configure AICL rc=%d\n", rc);
 		return rc;
 	}
-
+#endif
 	/* Configure charge enable for software control; active high */
 	rc = smblib_masked_write(chg, CHGR_CFG2_REG,
 				 CHG_EN_POLARITY_BIT |
@@ -1720,8 +3401,13 @@ static int smb2_init_hw(struct smb2 *chip)
 		(chg->connector_type == POWER_SUPPLY_CONNECTOR_TYPEC), 0);
 	vote(chg->pd_disallowed_votable_indirect, MICRO_USB_VOTER,
 		(chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB), 0);
+#ifndef VENDOR_EDIT
 	vote(chg->hvdcp_enable_votable, MICRO_USB_VOTER,
 		(chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB), 0);
+#else
+	vote(chg->hvdcp_enable_votable, MICRO_USB_VOTER,
+			false, 0);
+#endif
 
 	/* configure VCONN for software control */
 	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
@@ -1771,6 +3457,21 @@ static int smb2_init_hw(struct smb2 *chip)
 		dev_err(chg->dev, "Couldn't configure wipower rc=%d\n", rc);
 		return rc;
 	}
+#ifdef VENDOR_EDIT
+	/* disable FG default iterm */
+	rc = smblib_masked_write(chg, FG_UPDATE_CFG_2_SEL_REG,
+				IBT_LT_CHG_TERM_THRESH_SEL_BIT, 1);
+	if (rc < 0) {
+		dev_err(chg->dev, "Couldn't disable FG iterm override rc=%d\n",
+			rc);
+	}
+
+	rc = smblib_masked_write(chg, CHGR_CFG2_REG, I_TERM_BIT, 1);
+	if (rc < 0) {
+		dev_err(chg->dev, "Couldn't disable PM660 iterm override rc=%d\n",
+			rc);
+	}
+#endif
 
 	/* disable h/w autonomous parallel charging control */
 	rc = smblib_masked_write(chg, MISC_CFG_REG,
@@ -1793,6 +3494,27 @@ static int smb2_init_hw(struct smb2 *chip)
 			rc);
 		return rc;
 	}
+	
+#ifdef VENDOR_EDIT
+	smblib_masked_write(chg, 0x1380, 0x03, 0x3);
+	smblib_masked_write(chg, 0x1365, 0x03, 0x3);
+#endif
+	
+#ifdef VENDOR_EDIT
+	smblib_masked_write(chg, 0x1363, 0x20, 0);
+#endif
+	
+#ifdef VENDOR_EDIT
+	smblib_masked_write(chg, 0x1052, 0x02, 0);
+	smblib_masked_write(chg, 0x1053, 0x40, 0);
+#endif
+#ifdef VENDOR_EDIT
+	smblib_masked_write(chg, 0x1670, 0xff, 0);
+#endif /*VENDOR_EDIT*/
+#ifdef VENDOR_EDIT
+	///smblib_masked_write(chg, 0x1381, 0x07, 0x4);		// set hw aicl to 4.4V
+	fg_oplus_set_input_current = false;
+#endif /*VENDOR_EDIT*/
 
 	/* configure float charger options */
 	switch (chip->dt.float_option) {
@@ -1911,45 +3633,53 @@ static int smb2_post_init(struct smb2 *chip)
 {
 	struct smb_charger *chg = &chip->chg;
 	int rc;
-	u8 stat;
-
+#ifdef VENDOR_EDIT
+    int level = 0;
+#endif
 	/* In case the usb path is suspended, we would have missed disabling
 	 * the icl change interrupt because the interrupt could have been
 	 * not requested
 	 */
 	rerun_election(chg->usb_icl_votable);
 
-	/* Force charger in Sink Only mode */
-	if (chg->ufp_only_mode) {
-		rc = smblib_read(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-				&stat);
-		if (rc < 0) {
-			dev_err(chg->dev,
-				"Couldn't read SOFTWARE_CTRL_REG rc=%d\n", rc);
-			return rc;
+	/* configure power role for dual-role */
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip && oplus_ccdetect_check_is_gpio(g_oplus_chip) == true) {
+		level = gpio_get_value(chg->ccdetect_gpio);
+		usleep_range(2000, 2100);
+		if (level != gpio_get_value(chg->ccdetect_gpio)) {
+			pr_debug("[OPLUS_CHG][%s]: ccdetect_gpio is unstable, try again...\n", __func__);
+			usleep_range(10000, 11000);
+			level = gpio_get_value(chg->ccdetect_gpio);
 		}
-
-		if (!(stat & UFP_EN_CMD_BIT)) {
-			/* configure charger in UFP only mode */
-			rc  = smblib_force_ufp(chg);
-			if (rc < 0) {
-				dev_err(chg->dev,
-					"Couldn't force UFP mode rc=%d\n", rc);
-				return rc;
-			}
+		if (level <= 0) {
+			/*oplus_ccdetect_enable();*/
+			#ifdef OPLUS_FEATURE_CHG_BASIC
+			/* Liu.Yong@BSP.CHG.Basic,charging_bsp 2021/04/30,Add for charging_otg */
+			if(get_project() == 18621)
+				otg_disable_pmic_id_value();
+			else
+				otg_enable_pmic_id_value();
+			#endif /* OPLUS_FEATURE_CHG_BASIC */
 		}
 	} else {
-		/* configure power role for dual-role */
-		rc = smblib_masked_write(chg,
-					TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
-					TYPEC_POWER_ROLE_CMD_MASK, 0);
+		rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
+				 TYPEC_POWER_ROLE_CMD_MASK, 0);
 		if (rc < 0) {
 			dev_err(chg->dev,
-				"Couldn't configure power role for DRP rc=%d\n",
-				rc);
+				"Couldn't configure power role for DRP rc=%d\n", rc);
 			return rc;
 		}
 	}
+#else
+	rc = smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
+	TYPEC_POWER_ROLE_CMD_MASK, 0);
+	if (rc < 0) {
+		dev_err(chg->dev,
+		"Couldn't configure power role for DRP rc=%d\n", rc);
+		return rc;
+	}
+#endif
 
 	rerun_election(chg->usb_irq_enable_votable);
 
@@ -1998,8 +3728,17 @@ static int smb2_chg_config_init(struct smb2 *chip)
 		break;
 	case PM660_SUBTYPE:
 		chip->chg.smb_version = PM660_SUBTYPE;
+#ifdef VENDOR_EDIT
+		if (g_oplus_chip != NULL && g_oplus_chip->vbatt_num == 2) {
+			chip->chg.wa_flags |= BOOST_BACK_WA;
+		}
+		else{
+			chip->chg.wa_flags |= BOOST_BACK_WA | OTG_WA;
+		}
+#else
 		chip->chg.wa_flags |= BOOST_BACK_WA | OTG_WA | OV_IRQ_WA_BIT
 				| TYPEC_PBS_WA_BIT;
+#endif
 		chg->param.freq_buck = pm660_params.freq_buck;
 		chg->param.freq_boost = pm660_params.freq_boost;
 		chg->chg_freq.freq_5V		= 650;
@@ -2349,7 +4088,10 @@ DEFINE_SIMPLE_ATTRIBUTE(force_usb_psy_update_ops, NULL,
 static int force_dc_psy_update_write(void *data, u64 val)
 {
 	struct smb_charger *chg = data;
-
+	
+#ifdef VENDOR_EDIT
+	if (chg->dc_psy)
+#endif
 	power_supply_changed(chg->dc_psy);
 	return 0;
 }
@@ -2393,18 +4135,1379 @@ static void smb2_create_debugfs(struct smb2 *chip)
 
 #endif
 
+#ifdef VENDOR_EDIT
+static bool d_reg_mask = false;
+static ssize_t dump_registers_mask_write(struct file *file, const char __user *buff, size_t count, loff_t *ppos)
+{
+	char mask[16];
+
+	if (count > 16) {
+		return -EFAULT;
+	}
+
+	if (copy_from_user(&mask, buff, count)) {
+		printk(KERN_ERR "dump_registers_mask_write error.\n");
+		return -EFAULT;
+	}
+
+	if (strncmp(mask, "dump808", 7) == 0) {
+		d_reg_mask = true;
+		printk(KERN_ERR "dump registers mask enable.\n");
+	} else {
+		d_reg_mask = false;
+		return -EFAULT;
+	}
+
+	return count;
+}
+
+static const struct file_operations dump_registers_mask_fops = {
+	.write = dump_registers_mask_write,
+	.llseek = noop_llseek,
+};
+
+static void init_proc_dump_registers_mask(void)
+{
+	if (!proc_create("d_reg_mask", S_IWUSR | S_IWGRP | S_IWOTH, NULL, &dump_registers_mask_fops)) {
+		printk(KERN_ERR "proc_create dump_registers_mask_fops fail\n");
+	}
+}
+#endif /* VENDOR_EDIT */
+
+#ifdef VENDOR_EDIT
+//static int get_boot_mode(void);
+static int smbchg_usb_suspend_disable(void);
+static int smbchg_usb_suspend_enable(void);
+static int smbchg_charging_enble(void);
+
+static void dump_regs(void)
+{
+	int i;
+	int j;
+	int rc;
+	u8 stat;
+	int base[] = {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1600, 0x1800, 0x1900};
+	struct smb_charger *chg = NULL;
+
+	if (!g_oplus_chip || !d_reg_mask)
+		return;
+
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+	if (!chg)
+		return;
+
+	pr_err("================= %s: begin ======================\n", __func__);
+
+	for (j = 0; j < 8; j++) {
+		for (i = 0; i < 255; i++) {
+			rc = smblib_read(chg, base[j] + i, &stat);
+			if (rc < 0) {
+				pr_err("Couldn't read %x rc=%d\n", base[j] + i, rc);
+			} else {
+				pr_err("%x : %x\n", base[j] + i, stat);
+			}
+		}
+
+		msleep(1000);
+	}
+
+	pr_err("================= %s: end ======================\n", __func__);
+
+	d_reg_mask = false;
+}
+
+static int smbchg_kick_wdt(void)
+{
+	return 0;
+}
+
+static int oplus_chg_hw_init(void)
+{
+	int boot_mode = get_boot_mode();
+
+	if (boot_mode != MSM_BOOT_MODE__RF && boot_mode != MSM_BOOT_MODE__WLAN) {
+		smbchg_usb_suspend_disable();
+	} else {
+		smbchg_usb_suspend_enable();
+	}
+	smbchg_charging_enble();
+
+	return 0;
+}
+
+static int smbchg_set_fastchg_current_raw(int current_ma)
+{
+	int rc = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.fcc_votable, DEFAULT_VOTER,
+			true, current_ma * 1000);
+	if (rc < 0)
+		chg_err("Couldn't vote fcc_votable[%d], rc=%d\n", current_ma, rc);
+
+	return rc;
+}
+
+static void smbchg_set_aicl_point(int vol)
+{
+	// do nothing
+}
+
+void smbchg_aicl_enable(bool enable)
+{
+	int rc = 0;
+	u8 aicl_op;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = smblib_masked_write(&chip->pmic_spmi.smb2_chip->chg, USBIN_AICL_OPTIONS_CFG_REG,
+			USBIN_AICL_EN_BIT, enable ? USBIN_AICL_EN_BIT : 0);
+	if (rc < 0)
+		chg_err("Couldn't write USBIN_AICL_OPTIONS_CFG_REG rc=%d\n", rc);
+	rc = smblib_read(&chip->pmic_spmi.smb2_chip->chg, 0x1380, &aicl_op);
+	if (!rc)
+		chg_err("AICL_OPTIONS 0x1380 = 0x%02x\n", aicl_op); //dump 0x1380
+}
+static void smbchg_usbin_collapse_irq_enable(bool enable)
+{
+	static bool collapse_en = true;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (enable && !collapse_en){
+		enable_irq(chip->pmic_spmi.smb2_chip->chg.irq_info[USBIN_COLLAPSE_IRQ].irq);
+	}else if (!enable && collapse_en){
+		disable_irq(chip->pmic_spmi.smb2_chip->chg.irq_info[USBIN_COLLAPSE_IRQ].irq);
+	}
+	collapse_en = enable;
+}
+static void smbchg_rerun_aicl(void)
+{
+	smbchg_aicl_enable(false);
+	/* Add a delay so that AICL successfully clears */
+	msleep(50);
+	smbchg_aicl_enable(true);
+}
+
+static bool  oplus_chg_is_normal_mode(void)
+{
+	int boot_mode = get_boot_mode();
+
+	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN)
+		return false;
+	return true;
+}
+
+static bool oplus_chg_is_suspend_status(void)
+{
+	int rc = 0;
+	u8 stat;
+	struct smb_charger *chg = NULL;
+
+	if (!g_oplus_chip)
+		return false;
+
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+
+	rc = smblib_read(chg, POWER_PATH_STATUS_REG, &stat);
+	if (rc < 0) {
+		printk(KERN_ERR "oplus_chg_is_suspend_status: Couldn't read POWER_PATH_STATUS rc=%d\n", rc);
+		return false;
+	}
+
+	return (bool)(stat & USBIN_SUSPEND_STS_BIT);
+}
+
+static void oplus_chg_clear_suspend(void)
+{
+	int rc;
+	struct smb_charger *chg = NULL;
+
+	if (!g_oplus_chip)
+		return;
+
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+
+	rc = smblib_masked_write(chg, USBIN_CMD_IL_REG, USBIN_SUSPEND_BIT, 1);
+	if (rc < 0) {
+		printk(KERN_ERR "oplus_chg_monitor_work: Couldn't set USBIN_SUSPEND_BIT rc=%d\n", rc);
+	}
+	msleep(50);
+	#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* OuYangBaiLi@BSP.CHG.Basic,charging_bsp 2019/07/10,Add for charging_bsp */
+	if(!usb_status)
+		rc = smblib_masked_write(chg, USBIN_CMD_IL_REG, USBIN_SUSPEND_BIT, 0);
+	#endif /* OPLUS_FEATURE_CHG_BASIC */
+	if (rc < 0) {
+		printk(KERN_ERR "oplus_chg_monitor_work: Couldn't clear USBIN_SUSPEND_BIT rc=%d\n", rc);
+	}
+}
+
+static void oplus_chg_check_clear_suspend(void)
+{
+	use_present_status = true;
+	oplus_chg_clear_suspend();
+	use_present_status = false;
+}
+
+static int usb_icl[] = {
+	300, 500, 900, 1200, 1350, 1500, 1750, 2000, 3000,
+};
+
+#define USBIN_25MA	25000
+static int oplus_chg_set_input_current(int current_ma)
+{
+	int rc = 0, i = 0, n = 0;
+	int chg_vol = 0;
+	int aicl_point = 0;
+	u8 stat = 0;
+    int pre_current = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER, false, 0);
+	}
+
+	if (chip->pmic_spmi.smb2_chip->chg.pre_current_ma == current_ma)
+		return rc;
+	else {
+		pre_current = chip->pmic_spmi.smb2_chip->chg.pre_current_ma;
+		chip->pmic_spmi.smb2_chip->chg.pre_current_ma = current_ma;
+	}
+
+	chg_debug( "usb input max current limit=%d setting %02x, pre_current[%d]\n", current_ma, i, pre_current);
+
+	fg_oplus_set_input_current = true;
+
+	if (chip->batt_volt > 4100 )
+		aicl_point = 4550;
+	else
+		aicl_point = 4500;
+
+	smbchg_aicl_enable(false);
+    if (pre_current > current_ma){
+		for (n = sizeof(usb_icl)/sizeof(int); n > 0; n--){
+			if (pre_current > usb_icl[n]){
+				break;
+			}
+		}
+		chg_debug( "downTo: usb input max current limit=%d setting %d\n", current_ma, n);
+		if (usb_icl[n] > 1200){
+			rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[n] * 1000);
+			msleep(90);
+			n--;
+
+			if (usb_icl[n] >= 1200){
+				rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[n] * 1000);
+				msleep(90);
+				n--;
+
+				if (usb_icl[n] >= 1200){
+					rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[n] * 1000);
+					msleep(90);
+					n--;
+				}
+			}
+		}
+	}
+
+	smbchg_usbin_collapse_irq_enable(false);
+	if (current_ma < 500) {
+		i = 0;
+		goto aicl_end;
+	}
+
+	i = 1; /* 500 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(90);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		chg_debug( "use 500 here\n");
+		goto aicl_boost_back;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		chg_debug( "use 500 here\n");
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		chg_debug( "use 500 here\n");
+		goto aicl_end;
+	} else if (current_ma < 900)
+		goto aicl_end;
+
+	i = 2; /* 900 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(90);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 1;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 1;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 1;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i = i - 1;
+		goto aicl_pre_step;
+	} else if (current_ma < 1200)
+		goto aicl_end;
+
+	i = 3; /* 1200 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(90);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 1;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 1;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 1;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i = i - 1;
+		goto aicl_pre_step;
+	}
+
+	i = 4; /* 1350 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(130);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 2;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 2;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 2;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i = i - 2; 
+		goto aicl_pre_step;
+	} 
+	
+	i = 5; /* 1500 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(120);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 3;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 3;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 3;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i = i - 3; //We DO NOT use 1.2A here
+		goto aicl_pre_step;
+	} else if (current_ma < 1500) {
+		i = i - 2; //We use 1.2A here
+		goto aicl_end;
+	} else if (current_ma < 2000)
+		goto aicl_end;
+
+	i = 6; /* 1750 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(120);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 3;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 3;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 3;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i = i - 3; //1.2
+		goto aicl_pre_step;
+	}
+
+	i = 7; /* 2000 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(90);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 2;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 2;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 2;
+		goto aicl_boost_back;
+	}
+	if (chg_vol < aicl_point) {
+		i =  i - 2;//1.5
+		goto aicl_pre_step;
+	} else if (current_ma < 3000)
+		goto aicl_end;
+
+	i = 8; /* 3000 */
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	msleep(90);
+
+	if (get_client_vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER) == 0
+			&& get_effective_result(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable) <= USBIN_25MA) {
+		i = i - 1;
+		goto aicl_boost_back;
+	}
+	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present() && oplus_chg_is_normal_mode()) {
+		i = i - 1;
+		goto aicl_suspend;
+	}
+
+	chg_vol = qpnp_get_prop_charger_voltage_now();
+	if (chg_vol < aicl_point) {
+		i = i - 1;
+		goto aicl_pre_step;
+	} else if (current_ma >= 3000)
+		goto aicl_end;
+
+aicl_pre_step:
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_pre_step\n", chg_vol, i, usb_icl[i], aicl_point);
+	smbchg_rerun_aicl();
+	smbchg_usbin_collapse_irq_enable(true);
+	goto aicl_return;
+aicl_end:
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_end\n", chg_vol, i, usb_icl[i], aicl_point);
+	smbchg_rerun_aicl();
+	smbchg_usbin_collapse_irq_enable(true);
+	goto aicl_return;
+aicl_boost_back:
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_boost_back\n", chg_vol, i, usb_icl[i], aicl_point);
+	if (chip->pmic_spmi.smb2_chip->chg.wa_flags & BOOST_BACK_WA)
+		vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, BOOST_BACK_VOTER, false, 0);
+	smbchg_rerun_aicl();
+	smbchg_usbin_collapse_irq_enable(true);
+	goto aicl_return;
+aicl_suspend:
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.usb_icl_votable, USB_PSY_VOTER, true, usb_icl[i] * 1000);
+	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_suspend\n", chg_vol, i, usb_icl[i], aicl_point);
+	oplus_chg_check_clear_suspend();
+	smbchg_rerun_aicl();
+	smbchg_usbin_collapse_irq_enable(true);
+	goto aicl_return;
+aicl_return:
+	/*FORCE icl 500mA for AUDIO_ADAPTER combo cable*/
+	if (chip->pmic_spmi.smb2_chip->chg.typec_mode == POWER_SUPPLY_TYPEC_SINK_AUDIO_ADAPTER) {
+		chg_debug( "AUDIO ADAPTER MODE\n");
+		rc = smblib_read(&chip->pmic_spmi.smb2_chip->chg, USBIN_LOAD_CFG_REG, &stat);
+		if (rc < 0) {
+			chg_debug( "read USBIN_LOAD_CFG_REG, failed rc=%d\n", rc);
+		}
+		if ((bool)(stat& ICL_OVERRIDE_AFTER_APSD_BIT)) {
+			rc = smblib_write(&chip->pmic_spmi.smb2_chip->chg, USBIN_CURRENT_LIMIT_CFG_REG, 0x14);
+			if (rc < 0) {
+				chg_debug( "Couldn't write USBIN_CURRENT_LIMIT_CFG_REG rc=%d\n", rc);
+			} else {
+				chg_debug( "FORCE icl 500\n");
+			}
+		}
+	}
+	return rc;
+}
+
+static int smbchg_float_voltage_set(int vfloat_mv)
+{
+	int rc = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.fv_votable, BATT_PROFILE_VOTER/*DEFAULT_VOTER*/,
+			true, vfloat_mv * 1000);
+	if (rc < 0)
+		chg_err("Couldn't vote fv_votable[%d], rc=%d\n", vfloat_mv, rc);
+
+	return rc;
+}
+
+static int smbchg_term_current_set(int term_current)
+{
+	int rc = 0;
+	u8 val_raw = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (term_current < 0 || term_current > 750)
+		term_current = 150;
+
+	val_raw = term_current / 50;
+	rc = smblib_masked_write(&chip->pmic_spmi.smb2_chip->chg, TCCC_CHARGE_CURRENT_TERMINATION_CFG_REG,
+			TCCC_CHARGE_CURRENT_TERMINATION_SETTING_MASK, val_raw);
+	if (rc < 0)
+		chg_err("Couldn't write TCCC_CHARGE_CURRENT_TERMINATION_CFG_REG rc=%d\n", rc);
+
+	return rc;
+}
+
+static int smbchg_charging_enble(void)
+{
+	int rc = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.chg_disable_votable, DEFAULT_VOTER,
+			false, 0);
+	if (rc < 0)
+		chg_err("Couldn't enable charging, rc=%d\n", rc);
+
+	return rc;
+}
+
+static int smbchg_charging_disble(void)
+{
+	int rc = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = vote(chip->pmic_spmi.smb2_chip->chg.chg_disable_votable, DEFAULT_VOTER,
+			true, 0);
+	if (rc < 0)
+		chg_err("Couldn't disable charging, rc=%d\n", rc);
+
+	chip->pmic_spmi.smb2_chip->chg.pre_current_ma = -1;
+
+	return rc;
+}
+
+static int smbchg_get_charge_enable(void)
+{
+	int rc = 0;
+	u8 temp = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = smblib_read(&chip->pmic_spmi.smb2_chip->chg, CHARGING_ENABLE_CMD_REG, &temp);
+	if (rc < 0) {
+		chg_err("Couldn't read CHARGING_ENABLE_CMD_REG rc=%d\n", rc);
+		return 0;
+	}
+	rc = temp & CHARGING_ENABLE_CMD_BIT;
+
+	return rc;
+}
+
+static int smbchg_usb_suspend_enable(void)
+{
+	int rc = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	rc = smblib_set_usb_suspend(&chip->pmic_spmi.smb2_chip->chg, true);
+	if (rc < 0)
+		chg_err("Couldn't write enable to USBIN_SUSPEND_BIT rc=%d\n", rc);
+
+	chip->pmic_spmi.smb2_chip->chg.pre_current_ma = -1;
+
+	return rc;
+}
+
+static int smbchg_usb_suspend_disable(void)
+{
+	int rc = 0;
+	int boot_mode = get_boot_mode();
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (boot_mode == MSM_BOOT_MODE__RF || boot_mode == MSM_BOOT_MODE__WLAN) {
+		chg_err("RF/WLAN, suspending...\n");
+		rc = smblib_set_usb_suspend(&chip->pmic_spmi.smb2_chip->chg, true);
+		if (rc < 0)
+			chg_err("Couldn't write enable to USBIN_SUSPEND_BIT rc=%d\n", rc);
+		return rc;
+	}
+
+	rc = smblib_set_usb_suspend(&chip->pmic_spmi.smb2_chip->chg, false);
+	if (rc < 0)
+		chg_err("Couldn't write disable to USBIN_SUSPEND_BIT rc=%d\n", rc);
+
+	return rc;
+}
+
+static int smbchg_set_rechg_vol(int rechg_vol)
+{
+	return 0;
+}
+
+static int smbchg_reset_charger(void)
+{
+	return 0;
+}
+
+static int smbchg_read_full(void)
+{
+	int rc = 0;
+	u8 stat = 0;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!oplus_chg_is_usb_present())
+		return 0;
+
+	rc = smblib_read(&chip->pmic_spmi.smb2_chip->chg, BATTERY_CHARGER_STATUS_1_REG, &stat);
+	if (rc < 0) {
+		chg_err("Couldn't read BATTERY_CHARGER_STATUS_1 rc=%d\n", rc);
+		return 0;
+	}
+	stat = stat & BATTERY_CHARGER_STATUS_MASK;
+
+	if (stat == TERMINATE_CHARGE || stat == INHIBIT_CHARGE)
+		return 1;
+	return 0;
+}
+
+static int smbchg_otg_enable(void)
+{
+	return 0;
+}
+
+static int smbchg_otg_disable(void)
+{
+	return 0;
+}
+
+static int oplus_set_chging_term_disable(void)
+{
+	return 0;
+}
+
+static bool qcom_check_charger_resume(void)
+{
+	return true;
+}
+
+bool smbchg_need_to_check_ibatt(void)
+{
+	return false;
+}
+
+static int smbchg_get_chg_current_step(void)
+{
+	return 25;
+}
+
+int opchg_get_real_charger_type(void)
+{
+    struct smb_charger *chg = NULL;
+    struct oplus_chg_chip *chip = g_oplus_chip;
+
+    if (!chip) {
+        return POWER_SUPPLY_TYPE_UNKNOWN;
+    }
+
+    chg = &chip->pmic_spmi.smb2_chip->chg;
+
+    return chg->real_charger_type;
+}
+
+int opchg_get_charger_type(void)
+{
+	u8 apsd_stat;
+	int rc;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	
+	if (!chip)
+		return POWER_SUPPLY_TYPE_UNKNOWN;
+
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	/* reset for fastchg to normal */
+	if (chip->charger_type == POWER_SUPPLY_TYPE_UNKNOWN)
+		chg->pre_current_ma = -1;
+
+	rc = smblib_read(chg, APSD_STATUS_REG, &apsd_stat);
+	if (rc < 0) {
+		chg_err("Couldn't read APSD_STATUS rc=%d\n", rc);
+		return POWER_SUPPLY_TYPE_UNKNOWN;
+	}
+	chg_debug("APSD_STATUS = 0x%02x\n", apsd_stat);
+
+	if (!(apsd_stat & APSD_DTC_STATUS_DONE_BIT))
+		return POWER_SUPPLY_TYPE_UNKNOWN;
+
+	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB
+			|| chg->real_charger_type == POWER_SUPPLY_TYPE_USB_CDP
+			|| chg->real_charger_type == POWER_SUPPLY_TYPE_USB_DCP) {
+		oplus_chg_soc_update();
+	}
+
+	if (POWER_SUPPLY_TYPE_UNKNOWN == chg->real_charger_type) {
+		smblib_update_usb_type(chg);
+		chg_debug("update_usb_type: get_charger_type=%d\n", chg->real_charger_type);
+	}
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (POWER_SUPPLY_TYPE_USB_PD == chg->real_charger_type) {
+		return POWER_SUPPLY_TYPE_USB_DCP;
+	}
+#endif/*VENDOR_EDIT*/
+
+	if (POWER_SUPPLY_TYPE_USB_PD == chg->real_charger_type) {
+		return POWER_SUPPLY_TYPE_USB_DCP;
+	}
+	return chg->real_charger_type;
+}
+
+
+int qpnp_get_prop_charger_voltage_now(void)
+{
+	int val = 0;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	
+	if (!chip)
+		return 0;
+
+	//if (!oplus_chg_is_usb_present())
+	//	return 0;
+
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+	if (!chg->iio.usbin_v_chan || PTR_ERR(chg->iio.usbin_v_chan) == -EPROBE_DEFER)
+		chg->iio.usbin_v_chan = iio_channel_get(chg->dev, "usbin_v");
+
+	if (IS_ERR(chg->iio.usbin_v_chan))
+		return PTR_ERR(chg->iio.usbin_v_chan);
+
+	iio_read_channel_processed(chg->iio.usbin_v_chan, &val);
+
+	if (val < 2000 * 1000)
+		chg->pre_current_ma = -1;
+
+	return val / 1000;
+}
+
+static int oplus_chg_get_ibus(void)
+{
+	struct smb_charger *chg = NULL;
+	union power_supply_propval val;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	int rc;
+
+	if (!chip) {
+		chg_err("fail to init oplus_chip\n");
+		return 0;
+	}
+
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	rc = power_supply_get_property(chg->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_NOW, &val);
+	if (rc < 0) {
+		smblib_err(chg, "Couldn't get INPUT_CURRENT_NOW, rc=%d\n",rc);
+		return rc;
+	}
+
+	return val.intval;
+}
+bool oplus_chg_is_usb_present(void)
+{
+	int rc = 0;
+	u8 stat = 0;
+	bool vbus_rising = false;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+	
+	if (!chip)
+		return false;
+
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/06/02 for SVOOC OTG
+	if ((chip->pmic_spmi.smb2_chip->chg.typec_mode == POWER_SUPPLY_TYPEC_SINK
+		|| chip->pmic_spmi.smb2_chip->chg.typec_mode == POWER_SUPPLY_TYPEC_SINK_POWERED_CABLE)
+		&& chip->vbatt_num == 2 ) {
+		chg_err("chg->typec_mode = SINK,oplus_chg_is_usb_present return false!\n");
+		rc = false;
+		return rc ;
+	}
+#endif/*VENDOR_EDIT*/
+
+	rc = smblib_read(&chip->pmic_spmi.smb2_chip->chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
+	if (rc < 0) {
+		chg_err("Couldn't read USB_INT_RT_STS, rc=%d\n", rc);
+		return false;
+	}
+	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
+
+	if (vbus_rising == false && oplus_vooc_get_fastchg_started() == true) {
+		if (qpnp_get_prop_charger_voltage_now() > 2000) {
+			chg_err("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and chg vol > 2V\n");
+			vbus_rising = true;
+		}
+	}
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/04/20 for SVOOC
+	if (vbus_rising == false && (oplus_vooc_get_fastchg_started() == true && (chip->vbatt_num == 2))) {
+			chg_err("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and SVOOC\n");
+			vbus_rising = true;
+	}
+#endif/*VENDOR_EDIT*/
+
+	if (vbus_rising == false)
+		chip->pmic_spmi.smb2_chip->chg.pre_current_ma = -1;
+
+	return vbus_rising;
+}
+
+
+int qpnp_get_battery_voltage(void)
+{
+	return 3800;//Not use anymore
+}
+#if 0
+int get_boot_mode(void)
+{
+	return 0;
+}
+#endif
+int smbchg_get_boot_reason(void)
+{
+	return 0;
+}
+
+int oplus_chg_get_shutdown_soc(void)
+{
+	return 0;
+}
+
+int oplus_chg_backup_soc(int backup_soc)
+{
+	return 0;
+}
+
+static int smbchg_get_aicl_level_ma(void)
+{
+	return 0;
+}
+
+static int smbchg_force_tlim_en(bool enable)
+{
+	return 0;
+}
+
+static int smbchg_system_temp_level_set(int lvl_sel)
+{
+	return 0;
+}
+
+static int smbchg_set_prop_flash_active(enum skip_reason reason, bool disable)
+{
+	return 0;
+}
+
+static int smbchg_dp_dm(int val)
+{
+	return 0;
+}
+
+static int smbchg_calc_max_flash_current(void)
+{
+	return 0;
+}
+
+static int oplus_chg_get_fv(struct oplus_chg_chip *chip)
+{
+	int flv = chip->limits.temp_normal_vfloat_mv;
+	int batt_temp = chip->temperature;
+
+	if (batt_temp > chip->limits.hot_bat_decidegc) {//53C
+		//default
+	} else if (batt_temp >= chip->limits.warm_bat_decidegc) {//45C
+		flv = chip->limits.temp_warm_vfloat_mv;
+	} else if (batt_temp >= chip->limits.normal_bat_decidegc) {//16C
+		flv = chip->limits.temp_normal_vfloat_mv;
+	} else if (batt_temp >= chip->limits.little_cool_bat_decidegc) {//12C
+		flv = chip->limits.temp_little_cool_vfloat_mv;
+	} else if (batt_temp >= chip->limits.cool_bat_decidegc) {//5C
+		flv = chip->limits.temp_cool_vfloat_mv;
+	} else if (batt_temp >= chip->limits.little_cold_bat_decidegc) {//0C
+		flv = chip->limits.temp_little_cold_vfloat_mv;
+	} else if (batt_temp >= chip->limits.cold_bat_decidegc) {//-3C
+		flv = chip->limits.temp_cold_vfloat_mv;
+	} else {
+		//default
+	}
+
+	return flv;
+}
+
+static int oplus_chg_get_charging_current(struct oplus_chg_chip *chip)
+{
+	int charging_current = 0;
+	int batt_temp = chip->temperature;
+
+	if (batt_temp > chip->limits.hot_bat_decidegc) {//53C
+		charging_current = 0;
+	} else if (batt_temp >= chip->limits.warm_bat_decidegc) {//45C
+		charging_current = chip->limits.temp_warm_fastchg_current_ma;
+	} else if (batt_temp >= chip->limits.normal_bat_decidegc) {//16C
+		charging_current = chip->limits.temp_normal_fastchg_current_ma;
+	} else if (batt_temp >= chip->limits.little_cool_bat_decidegc) {//12C
+		charging_current = chip->limits.temp_little_cool_fastchg_current_ma;
+	} else if (batt_temp >= chip->limits.cool_bat_decidegc) {//5C
+		if (chip->batt_volt > 4180)
+			charging_current = chip->limits.temp_cool_fastchg_current_ma_low;
+		else
+			charging_current = chip->limits.temp_cool_fastchg_current_ma_high;
+	} else if (batt_temp >= chip->limits.little_cold_bat_decidegc) {//0C
+		charging_current = chip->limits.temp_little_cold_fastchg_current_ma;
+	} else if (batt_temp >= chip->limits.cold_bat_decidegc) {//-3C
+		charging_current = chip->limits.temp_cold_fastchg_current_ma;
+	} else {
+		charging_current = 0;
+	}
+
+	return charging_current;
+}
+
+#ifdef CONFIG_OPLUS_RTC_DET_SUPPORT
+static int rtc_reset_check(void)
+{
+	struct rtc_time tm;
+	struct rtc_device *rtc;
+	int rc = 0;
+
+	rtc = rtc_class_open(CONFIG_RTC_HCTOSYS_DEVICE);
+	if (rtc == NULL) {
+		pr_err("%s: unable to open rtc device (%s)\n",
+			__FILE__, CONFIG_RTC_HCTOSYS_DEVICE);
+		return 0;
+	}
+
+	rc = rtc_read_time(rtc, &tm);
+	if (rc) {
+		pr_err("Error reading rtc device (%s) : %d\n",
+			CONFIG_RTC_HCTOSYS_DEVICE, rc);
+		goto close_time;
+	}
+
+	rc = rtc_valid_tm(&tm);
+	if (rc) {
+		pr_err("Invalid RTC time (%s): %d\n",
+			CONFIG_RTC_HCTOSYS_DEVICE, rc);
+		goto close_time;
+	}
+
+	if ((tm.tm_year == 70) && (tm.tm_mon == 0) && (tm.tm_mday <= 1)) {
+		chg_debug(": Sec: %d, Min: %d, Hour: %d, Day: %d, Mon: %d, Year: %d  @@@ wday: %d, yday: %d, isdst: %d\n",
+			tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon, tm.tm_year,
+			tm.tm_wday, tm.tm_yday, tm.tm_isdst);
+		rtc_class_close(rtc);
+		return 1;
+	}
+
+	chg_debug(": Sec: %d, Min: %d, Hour: %d, Day: %d, Mon: %d, Year: %d  ###  wday: %d, yday: %d, isdst: %d\n",
+		tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon, tm.tm_year,
+		tm.tm_wday, tm.tm_yday, tm.tm_isdst);
+
+close_time:
+	rtc_class_close(rtc);
+	return 0;
+}
+#endif /* CONFIG_OPLUS_RTC_DET_SUPPORT */
+
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+/* This function is getting the dynamic aicl result/input limited in mA.
+ * If charger was suspended, it must return 0(mA).
+ * It meets the requirements in SDM660 platform.
+ */
+static int oplus_chg_get_dyna_aicl_result(void)
+{
+	struct power_supply *usb_psy = NULL;
+	union power_supply_propval pval = {0, };
+
+	usb_psy = power_supply_get_by_name("usb");
+	if (usb_psy) {
+		power_supply_get_property(usb_psy,
+				POWER_SUPPLY_PROP_INPUT_CURRENT_SETTLED,
+				&pval);
+		return pval.intval / 1000;
+	}
+
+	return 1000;
+}
+#endif /* CONFIG_OPLUS_SHORT_C_BATT_CHECK */
+
+static int get_current_time(unsigned long *now_tm_sec)
+{
+	struct rtc_time tm;
+	struct rtc_device *rtc;
+	int rc;
+
+	rtc = rtc_class_open(CONFIG_RTC_HCTOSYS_DEVICE);
+	if (rtc == NULL) {
+		pr_err("%s: unable to open rtc device (%s)\n",
+			__FILE__, CONFIG_RTC_HCTOSYS_DEVICE);
+		return -EINVAL;
+	}
+
+	rc = rtc_read_time(rtc, &tm);
+	if (rc) {
+		pr_err("Error reading rtc device (%s) : %d\n",
+			CONFIG_RTC_HCTOSYS_DEVICE, rc);
+		goto close_time;
+	}
+
+	rc = rtc_valid_tm(&tm);
+	if (rc) {
+		pr_err("Invalid RTC time (%s): %d\n",
+			CONFIG_RTC_HCTOSYS_DEVICE, rc);
+		goto close_time;
+	}
+	rtc_tm_to_time(&tm, now_tm_sec);
+
+close_time:
+	rtc_class_close(rtc);
+	return rc;
+}
+
+static unsigned long suspend_tm_sec = 0;
+static int smb2_pm_resume(struct device *dev)
+{
+	int rc = 0;
+	unsigned long resume_tm_sec = 0;
+	unsigned long sleep_time = 0;
+
+	if (!g_oplus_chip) {
+		return 0;
+	}
+
+	if (oplus_usbtemp_check_is_support() == true) {
+		if (IS_ERR_OR_NULL(g_oplus_chip->normalchg_gpio.usb_temp_adc)) {
+			chg_err("get usb_temp_adc fail\n");
+			return -EINVAL;
+		} else {
+			pinctrl_select_state(g_oplus_chip->normalchg_gpio.pinctrl,
+						g_oplus_chip->normalchg_gpio.usb_temp_adc);
+		}
+		if (get_project() == 19691 ||get_project() == 19651) {
+			if (IS_ERR_OR_NULL(g_oplus_chip->normalchg_gpio.usb_temp_adc_12)) {
+				chg_err("get usb_temp_adc_12 fail\n");
+				return -EINVAL;
+			} else {
+				pinctrl_select_state(g_oplus_chip->normalchg_gpio.pinctrl,
+						g_oplus_chip->normalchg_gpio.usb_temp_adc_12);
+			}
+		}
+	}
+
+	rc = get_current_time(&resume_tm_sec);
+	if (rc || suspend_tm_sec == -1) {
+		chg_err("RTC read failed\n");
+		sleep_time = 0;
+	} else {
+		sleep_time = resume_tm_sec - suspend_tm_sec;
+	}
+
+	if (sleep_time < 0) {
+		sleep_time = 0;
+	}
+
+	oplus_chg_soc_update_when_resume(sleep_time);
+
+	return 0;
+}
+
+static int smb2_pm_suspend(struct device *dev)
+{
+	if (!g_oplus_chip) {
+		return 0;
+	}
+	if (oplus_usbtemp_check_is_support() == true) {
+		if (IS_ERR_OR_NULL(g_oplus_chip->normalchg_gpio.usb_temp_adc_suspend)) {
+			chg_err("get usb_temp_adc_suspend fail\n");
+			return -EINVAL;
+		} else {
+			pinctrl_select_state(g_oplus_chip->normalchg_gpio.pinctrl,
+				g_oplus_chip->normalchg_gpio.usb_temp_adc_suspend);
+		}
+		if (get_project() == 19691 ||get_project() == 19651) {
+			if (IS_ERR_OR_NULL(g_oplus_chip->normalchg_gpio.usb_temp_adc_suspend_12)) {
+				chg_err("get usb_temp_adc_suspend_12 fail\n");
+				return -EINVAL;
+			} else {
+				pinctrl_select_state(g_oplus_chip->normalchg_gpio.pinctrl,
+					g_oplus_chip->normalchg_gpio.usb_temp_adc_suspend_12);
+			}
+		}
+	}
+
+	if (get_current_time(&suspend_tm_sec)) {
+		chg_err("RTC read failed\n");
+		suspend_tm_sec = -1;
+	}
+
+	return 0;
+}
+
+static const struct dev_pm_ops smb2_pm_ops = {
+	.resume		= smb2_pm_resume,
+	.suspend		= smb2_pm_suspend,
+};
+
+struct oplus_chg_operations  smb2_chg_ops = {
+	.dump_registers = dump_regs,
+	.kick_wdt = smbchg_kick_wdt,
+	.hardware_init = oplus_chg_hw_init,
+	.charging_current_write_fast = smbchg_set_fastchg_current_raw,
+	.set_aicl_point = smbchg_set_aicl_point,
+	.input_current_write = oplus_chg_set_input_current,
+	.float_voltage_write = smbchg_float_voltage_set,
+	.term_current_set = smbchg_term_current_set,
+	.charging_enable = smbchg_charging_enble,
+	.charging_disable = smbchg_charging_disble,
+	.get_charging_enable = smbchg_get_charge_enable,
+	.charger_suspend = smbchg_usb_suspend_enable,
+	.charger_unsuspend = smbchg_usb_suspend_disable,
+	.set_rechg_vol = smbchg_set_rechg_vol,
+	.reset_charger = smbchg_reset_charger,
+	.read_full = smbchg_read_full,
+	.otg_enable = smbchg_otg_enable,
+	.otg_disable = smbchg_otg_disable,
+	.set_charging_term_disable = oplus_set_chging_term_disable,
+	.check_charger_resume = qcom_check_charger_resume,
+	.get_chargerid_volt = smbchg_get_chargerid_volt,
+	.set_chargerid_switch_val = smbchg_set_chargerid_switch_val,
+	.get_chargerid_switch_val = smbchg_get_chargerid_switch_val,
+	.need_to_check_ibatt = smbchg_need_to_check_ibatt,
+	.get_chg_current_step = smbchg_get_chg_current_step,
+#ifdef CONFIG_OPLUS_CHARGER_MTK
+	.get_charger_type = mt_power_supply_type_check,
+	.get_charger_volt = battery_meter_get_charger_voltage,
+	.check_chrdet_status = pmic_chrdet_status,
+	.get_instant_vbatt = battery_meter_get_battery_voltage,
+	.get_boot_mode = get_boot_mode,
+	.get_boot_reason = get_boot_reason,
+#ifdef CONFIG_MTK_HAFG_20
+	.get_rtc_soc = get_rtc_spare_oplus_fg_value,
+	.set_rtc_soc = set_rtc_spare_oplus_fg_value,
+#else
+	.get_rtc_soc = get_rtc_spare_fg_value,
+	.set_rtc_soc = set_rtc_spare_fg_value,
+#endif	/* CONFIG_MTK_HAFG_20 */
+	.set_power_off = mt_power_off,
+	.usb_connect = mt_usb_connect,
+	.usb_disconnect = mt_usb_disconnect,
+#else
+	.get_charger_type = opchg_get_charger_type,
+	.get_real_charger_type = opchg_get_real_charger_type,
+	.get_charger_volt = qpnp_get_prop_charger_voltage_now,
+	.get_ibus = oplus_chg_get_ibus,
+	.check_chrdet_status = oplus_chg_is_usb_present,
+	.get_instant_vbatt = qpnp_get_battery_voltage,
+	.get_boot_mode = get_boot_mode,
+	.get_boot_reason = smbchg_get_boot_reason,
+	.get_rtc_soc = oplus_chg_get_shutdown_soc,
+	.set_rtc_soc = oplus_chg_backup_soc,
+	.get_aicl_ma = smbchg_get_aicl_level_ma,
+	.rerun_aicl = smbchg_rerun_aicl,
+	.tlim_en = smbchg_force_tlim_en,
+	.set_system_temp_level = smbchg_system_temp_level_set,
+	.otg_pulse_skip_disable = smbchg_set_prop_flash_active,
+	.set_dp_dm = smbchg_dp_dm,
+	.calc_flash_current = smbchg_calc_max_flash_current,
+#endif	/* CONFIG_OPLUS_CHARGER_MTK */
+#ifdef CONFIG_OPLUS_RTC_DET_SUPPORT
+	.check_rtc_reset = rtc_reset_check,
+#endif
+#ifdef CONFIG_OPLUS_SHORT_C_BATT_CHECK
+	.get_dyna_aicl_result = oplus_chg_get_dyna_aicl_result,
+#endif
+	.get_shortc_hw_gpio_status = oplus_chg_get_shortc_hw_gpio_status,
+};
+#endif /* VENDOR_EDIT */
+
+#ifndef VENDOR_EDIT
+#define REGULATOR_MODE_FAST			0x1
+#define REGULATOR_MODE_NORMAL			0x2
+#define REGULATOR_MODE_IDLE			0x4
+#define REGULATOR_MODE_STANDBY			0x8
+
+int pm660l_bob_regulator_get_mode(unsigned int *mode)
+{
+	int rc;
+	unsigned int bob_mode;
+	struct smb_charger *chg = NULL;
+
+	if (!g_oplus_chip) {
+		printk(KERN_ERR "pm660l_bob_regulator_get_mode: g_oplus_chip NULL\n");
+		return -1;
+	}
+	chg = &g_oplus_chip->pmic_spmi.smb2_chip->chg;
+
+	if (!chg || !chg->pm660l_bob_reg) {
+		printk(KERN_ERR "%s: pm660l_bob_reg NULL\n", __func__);
+		return -1;
+	}
+
+	rc = regulator_enable(chg->pm660l_bob_reg);
+	if (rc < 0) {
+		printk(KERN_ERR "%s: Couldn't enable regulator rc=%d\n", __func__, rc);
+		return -1;
+	}
+
+	bob_mode = regulator_get_mode(chg->pm660l_bob_reg);
+	if (bob_mode != REGULATOR_MODE_FAST && bob_mode != REGULATOR_MODE_NORMAL
+			&& bob_mode != REGULATOR_MODE_IDLE && bob_mode != REGULATOR_MODE_STANDBY) {
+		printk(KERN_ERR "%s: Couldn't get regulator mode=%d\n", __func__, bob_mode);
+		*mode = 0;
+		goto err;
+	}
+	*mode = bob_mode;
+
+err:
+	rc = regulator_disable(chg->pm660l_bob_reg);
+	if (rc < 0) {
+		printk(KERN_ERR "%s: Couldn't disable regulator rc=%d\n", __func__, rc);
+		return -1;
+	}
+
+	return rc;
+}
+EXPORT_SYMBOL_GPL(pm660l_bob_regulator_get_mode);
+
+/*return -1 for error, return 0 for ok, return 1 for invalid*/
+int pm660l_bob_regulator_set_mode(unsigned int mode)
+{
+	int rc;
+	int ua_load;
+	static unsigned int pre_mode = 0;
+	struct smb_charger *chg = NULL;
+	struct oplus_chg_chip *chip = g_oplus_chip;
+
+	if (!chip) {
+		printk(KERN_ERR "%s: chip NULL\n", __func__);
+		return -1;
+	}
+	chg = &chip->pmic_spmi.smb2_chip->chg;
+
+	if (!chg || !chg->pm660l_bob_reg) {
+		printk(KERN_ERR "%s: pm660l_bob_reg NULL\n", __func__);
+		return -1;
+	}
+
+	if (mode != REGULATOR_MODE_FAST && mode != REGULATOR_MODE_NORMAL) {
+		printk(KERN_ERR "%s: Invalid mode: %d", __func__, mode);
+		return -1;
+	}
+
+	if (pre_mode == mode) {
+		printk(KERN_ERR "%s: pre_mode[%d], mode[%d], return\n", __func__, pre_mode, mode);
+		return 1;
+	}
+
+	if (mode == REGULATOR_MODE_FAST) {
+			ua_load = 2000000;
+		rc = regulator_set_load(chg->pm660l_bob_reg, ua_load);
+		if (rc < 0) {
+			printk(KERN_ERR "%s: Couldn't set regulator load=%d rc=%d\n", __func__, ua_load, rc);
+			return -1;
+		}
+		pre_mode = mode;
+	} else if (mode == REGULATOR_MODE_NORMAL) {
+		ua_load = 0;
+		rc = regulator_set_load(chg->pm660l_bob_reg, ua_load);
+		if (rc < 0) {
+			printk(KERN_ERR "%s: Couldn't set regulator load=%d rc=%d\n", __func__, ua_load, rc);
+			return -1;
+		}
+		pre_mode = mode;
+	}
+	return 0;
+}
+
+EXPORT_SYMBOL_GPL(pm660l_bob_regulator_set_mode);
+#endif /* VENDOR_EDIT */
+
 static int smb2_probe(struct platform_device *pdev)
 {
+#ifdef VENDOR_EDIT
+	struct oplus_chg_chip *oplus_chip;
+	struct power_supply *main_psy = NULL;
+	union power_supply_propval pval = {0, };
+#endif
 	struct smb2 *chip;
 	struct smb_charger *chg;
 	int rc = 0;
 	union power_supply_propval val;
 	int usb_present, batt_present, batt_health, batt_charge_type;
 
+#ifdef VENDOR_EDIT//Fanhong.Kong@ProDrv.CHG,add 2018/04/20 for SVOOC
+	oplus_chip = devm_kzalloc(&pdev->dev, sizeof(*oplus_chip), GFP_KERNEL);
+	if (!oplus_chip)
+		return -ENOMEM;
+
+	oplus_chip->dev = &pdev->dev;
+	rc = oplus_chg_parse_svooc_dt(oplus_chip);
+
+	if (oplus_chip->vbatt_num == 1) {
+		if (oplus_gauge_check_chip_is_null()) {
+			chg_err("gauge chip null, will do after bettery init.\n");
+			return -EPROBE_DEFER;
+		}
+		oplus_chip->chg_ops = &smb2_chg_ops;
+	} else {
+		if (oplus_gauge_ic_chip_is_null() || oplus_vooc_check_chip_is_null()
+				|| oplus_charger_ic_chip_is_null() || oplus_adapter_check_chip_is_null()) {
+			chg_err("[oplus_chg_init] vooc || gauge || chg not ready, will do after bettery init.\n");
+			return -EPROBE_DEFER;
+		}
+		oplus_chip->chg_ops = (oplus_get_chg_ops());
+	}
+	g_oplus_chip = oplus_chip;
+	chg_debug("SMB2_Probe Start----\n");
+#endif
+
 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
 		return -ENOMEM;
 
+#ifdef VENDOR_EDIT
+	oplus_chip->pmic_spmi.smb2_chip = chip;
+#endif
 	chg = &chip->chg;
 	chg->dev = &pdev->dev;
 	chg->param = v1_params;
@@ -2416,6 +5519,42 @@ static int smb2_probe(struct platform_device *pdev)
 	chg->die_health = -EINVAL;
 	chg->name = "PMI";
 	chg->audio_headset_drp_wait_ms = &__audio_headset_drp_wait_ms;
+
+#ifdef VENDOR_EDIT
+	chg->pre_current_ma = -1;
+#endif
+
+#ifdef VENDOR_EDIT
+	if (of_find_property(oplus_chip->dev->of_node, "qcom,pm660chg-vadc", NULL)) {
+		oplus_chip->pmic_spmi.pm660_vadc_dev = qpnp_get_vadc(oplus_chip->dev, "pm660chg");
+		if (IS_ERR(oplus_chip->pmic_spmi.pm660_vadc_dev)) {
+			rc = PTR_ERR(oplus_chip->pmic_spmi.pm660_vadc_dev);
+			oplus_chip->pmic_spmi.pm660_vadc_dev = NULL;
+			if (rc != -EPROBE_DEFER)
+				chg_err("Couldn't get vadc rc=%d\n", rc);
+			else {
+				chg_err("Couldn't get vadc, try again...\n");
+				return -EPROBE_DEFER;
+			}
+		}
+	}
+#endif
+
+#ifdef VENDOR_EDIT
+	if (of_find_property(oplus_chip->dev->of_node, "qcom,pm660usbtemp-vadc", NULL)) {
+		oplus_chip->pmic_spmi.pm660_usbtemp_vadc_dev = qpnp_get_vadc(oplus_chip->dev, "pm660usbtemp");
+		if (IS_ERR(oplus_chip->pmic_spmi.pm660_usbtemp_vadc_dev)) {
+			rc = PTR_ERR(oplus_chip->pmic_spmi.pm660_usbtemp_vadc_dev);
+			oplus_chip->pmic_spmi.pm660_usbtemp_vadc_dev = NULL;
+			if (rc != -EPROBE_DEFER)
+				chg_err("Couldn't get usbtemp vadc rc=%d\n", rc);
+			else {
+				chg_err("Couldn't get usbtemp vadc, try again...\n");
+				return -EPROBE_DEFER;
+			}
+		}
+	}
+#endif
 
 	chg->regmap = dev_get_regmap(chg->dev->parent, NULL);
 	if (!chg->regmap) {
@@ -2481,17 +5620,28 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
+#ifndef VENDOR_EDIT
 	rc = smb2_init_dc_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize dc psy rc=%d\n", rc);
 		goto cleanup;
 	}
+#endif
 
+#ifndef VENDOR_EDIT
 	rc = smb2_init_usb_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize usb psy rc=%d\n", rc);
 		goto cleanup;
 	}
+#else
+	//kong
+	rc = oplus_power_supply_init(chip);
+	if (rc < 0) {
+			pr_err("Couldn't initialize usb main psy rc=%d\n", rc);
+			goto cleanup;
+	}
+#endif
 
 	rc = smb2_init_usb_main_psy(chip);
 	if (rc < 0) {
@@ -2505,11 +5655,44 @@ static int smb2_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
+#ifndef VENDOR_EDIT
 	rc = smb2_init_batt_psy(chip);
 	if (rc < 0) {
 		pr_err("Couldn't initialize batt psy rc=%d\n", rc);
 		goto cleanup;
 	}
+#endif
+#ifdef VENDOR_EDIT
+	if (oplus_chg_is_usb_present()) {
+		rc = smblib_masked_write(chg, CHARGING_ENABLE_CMD_REG,
+				CHARGING_ENABLE_CMD_BIT, 0);
+		if (rc < 0)
+			pr_err("Couldn't disable at bootup rc=%d\n", rc);
+		msleep(100);
+		rc = smblib_masked_write(chg, CHARGING_ENABLE_CMD_REG,
+				CHARGING_ENABLE_CMD_BIT, CHARGING_ENABLE_CMD_BIT);
+		if (rc < 0)
+			pr_err("Couldn't enable at bootup rc=%d\n", rc);
+	}
+#endif
+
+#ifdef VENDOR_EDIT
+	oplus_chg_parse_custom_dt(oplus_chip);
+	oplus_chg_parse_charger_dt(oplus_chip);
+	oplus_chg_2uart_pinctrl_init(oplus_chip);
+	oplus_chg_init(oplus_chip);
+	main_psy = power_supply_get_by_name("main");
+	if (main_psy) {
+		pval.intval = 1000 * oplus_chg_get_fv(oplus_chip);
+		power_supply_set_property(main_psy,
+				POWER_SUPPLY_PROP_VOLTAGE_MAX,
+				&pval);
+		pval.intval = 1000 * oplus_chg_get_charging_current(oplus_chip);
+		power_supply_set_property(main_psy,
+				POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+				&pval);
+	}
+#endif
 
 	rc = smb2_determine_initial_status(chip);
 	if (rc < 0) {
@@ -2523,14 +5706,32 @@ static int smb2_probe(struct platform_device *pdev)
 		pr_err("Couldn't request interrupts rc=%d\n", rc);
 		goto cleanup;
 	}
-
+#ifdef VENDOR_EDIT
+    if (oplus_ccdetect_check_is_gpio(oplus_chip) == true)
+        oplus_ccdetect_irq_register(oplus_chip);
+#endif
 	rc = smb2_post_init(chip);
 	if (rc < 0) {
 		pr_err("Failed in post init rc=%d\n", rc);
 		goto cleanup;
 	}
 
+#ifdef VENDOR_EDIT
+    if (oplus_ccdetect_support_check() == OPLUS_NOT_SUPPORT_CCDETECT)
+    	otg_disable_pmic_id_value();
+#endif
+
 	smb2_create_debugfs(chip);
+
+#ifdef VENDOR_EDIT
+//	g_oplus_chip->authenticate = oplus_gauge_get_batt_authenticate();
+//	if(!g_oplus_chip->authenticate)
+//		smbchg_charging_disble();
+	oplus_chg_wake_update_work();
+	if (qpnp_is_power_off_charging() == false) {
+		oplus_tbatt_power_off_task_init(oplus_chip);
+	}
+#endif
 
 	rc = smblib_get_prop_usb_present(chg, &val);
 	if (rc < 0) {
@@ -2546,12 +5747,16 @@ static int smb2_probe(struct platform_device *pdev)
 	}
 	batt_present = val.intval;
 
+#ifndef VENDOR_EDIT
 	rc = smblib_get_prop_batt_health(chg, &val);
 	if (rc < 0) {
 		pr_err("Couldn't get batt health rc=%d\n", rc);
 		val.intval = POWER_SUPPLY_HEALTH_UNKNOWN;
 	}
 	batt_health = val.intval;
+#else
+	batt_health = oplus_chg_get_prop_batt_health(oplus_chip);
+#endif
 
 	rc = smblib_get_prop_batt_charge_type(chg, &val);
 	if (rc < 0) {
@@ -2562,6 +5767,19 @@ static int smb2_probe(struct platform_device *pdev)
 
 	device_init_wakeup(chg->dev, true);
 
+#ifdef VENDOR_EDIT
+	init_proc_dump_registers_mask();
+#endif
+
+#ifdef VENDOR_EDIT
+	if (oplus_usbtemp_check_is_support() == true)
+		oplus_usbtemp_thread_init();
+#endif
+
+#ifdef VENDOR_EDIT
+	if (usb_present)
+		schedule_delayed_work(&chg->typec_disable_cmd_work, msecs_to_jiffies(1000));
+#endif
 	pr_info("QPNP SMB2 probed successfully usb:present=%d type=%d batt:present = %d health = %d charge = %d\n",
 		usb_present, chg->real_charger_type,
 		batt_present, batt_health, batt_charge_type);
@@ -2609,13 +5827,20 @@ static void smb2_shutdown(struct platform_device *pdev)
 {
 	struct smb2 *chip = platform_get_drvdata(pdev);
 	struct smb_charger *chg = &chip->chg;
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip) {
+        oplus_vooc_reset_mcu();
+		smbchg_set_chargerid_switch_val(0);
+        oplus_vooc_switch_mode(NORMAL_CHARGER_MODE);
+		msleep(30);
+	}
+#endif
 
 	/* disable all interrupts */
 	smb2_disable_interrupts(chg);
 
-	if (!chg->ufp_only_mode)
-		/* configure power role for UFP */
-		smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
+	/* configure power role for UFP */
+	smblib_masked_write(chg, TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
 				TYPEC_POWER_ROLE_CMD_MASK, UFP_EN_CMD_BIT);
 
 	/* force HVDCP to 5V */
@@ -2626,6 +5851,13 @@ static void smb2_shutdown(struct platform_device *pdev)
 	/* force enable APSD */
 	smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
 				 AUTO_SRC_DETECT_BIT, AUTO_SRC_DETECT_BIT);
+
+#ifdef VENDOR_EDIT
+	if (g_oplus_chip && g_oplus_chip->enable_shipmode) {
+		msleep(1000);
+		smbchg_enter_shipmode(g_oplus_chip);
+	}
+#endif /* VENDOR_EDIT */
 }
 
 static const struct of_device_id match_table[] = {
@@ -2638,6 +5870,9 @@ static struct platform_driver smb2_driver = {
 		.name		= "qcom,qpnp-smb2",
 		.owner		= THIS_MODULE,
 		.of_match_table	= match_table,
+#ifdef VENDOR_EDIT
+		.pm		= &smb2_pm_ops,
+#endif
 	},
 	.probe		= smb2_probe,
 	.remove		= smb2_remove,
@@ -2647,3 +5882,4 @@ module_platform_driver(smb2_driver);
 
 MODULE_DESCRIPTION("QPNP SMB2 Charger Driver");
 MODULE_LICENSE("GPL v2");
+
