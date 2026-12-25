@@ -307,7 +307,14 @@ out_micb_en:
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_PULLUP);
 		else
 			/* enable current source and disable mb, pullup*/
+#ifdef OPLUS_ARCH_EXTENDS
+			if (mbhc->current_plug == MBHC_PLUG_TYPE_HEADSET)
+				wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
+			else
+				wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_CS);
+#else
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_CS);
+#endif
 
 		/* configure cap settings properly when micbias is disabled */
 		if (mbhc->mbhc_cb->set_cap_mode)
@@ -554,8 +561,10 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 				enum snd_jack_types jack_type)
 {
 	struct snd_soc_codec *codec = mbhc->codec;
+#ifndef OPLUS_ARCH_EXTENDS
 	bool is_pa_on = false;
 	u8 fsm_en = 0;
+#endif
 
 	WCD_MBHC_RSC_ASSERT_LOCKED(mbhc);
 
@@ -573,8 +582,16 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 		} else if (mbhc->buttons_pressed) {
 			pr_debug("%s: release of button press%d\n",
 				 __func__, jack_type);
+#ifdef OPLUS_ARCH_EXTENDS
+			if (mbhc->buttons_pressed &
+			    (SND_JACK_BTN_2 | SND_JACK_BTN_3))
+				wcd_mbhc_jack_report(mbhc,
+					&mbhc->button_jack, 0,
+					mbhc->buttons_pressed);
+#else
 			wcd_mbhc_jack_report(mbhc, &mbhc->button_jack, 0,
 					    mbhc->buttons_pressed);
+#endif
 			mbhc->buttons_pressed &=
 				~WCD_MBHC_JACK_BUTTON_MASK;
 		}
@@ -678,6 +695,7 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 			pr_debug("%s: invalid Jack type %d\n",__func__, jack_type);
 		}
 
+#ifndef OPLUS_ARCH_EXTENDS
 		if (mbhc->mbhc_cb->hph_pa_on_status)
 			is_pa_on = mbhc->mbhc_cb->hph_pa_on_status(codec);
 
@@ -716,14 +734,22 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 				__func__);
 			}
 		}
+#endif
 
 		mbhc->hph_status |= jack_type;
 
 		pr_debug("%s: Reporting insertion %d(%x)\n", __func__,
 			 jack_type, mbhc->hph_status);
+#ifdef OPLUS_ARCH_EXTENDS
+		if (jack_type != SND_JACK_LINEOUT)
+			wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack,
+				(mbhc->hph_status | SND_JACK_MECHANICAL),
+				WCD_MBHC_JACK_MASK);
+#else
 		wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack,
 				    (mbhc->hph_status | SND_JACK_MECHANICAL),
 				    WCD_MBHC_JACK_MASK);
+#endif
 		wcd_mbhc_clr_and_turnon_hph_padac(mbhc);
 	}
 	pr_debug("%s: leave hph_status %x\n", __func__, mbhc->hph_status);
@@ -850,6 +876,10 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 	enum snd_jack_types jack_type;
 
 	dev_dbg(codec->dev, "%s: enter\n", __func__);
+#ifdef OPLUS_ARCH_EXTENDS
+	if (mbhc->mbhc_detection_logic == WCD_DETECTION_LEGACY)
+		cancel_delayed_work_sync(&mbhc->hp_detect_work);
+#endif
 	WCD_MBHC_RSC_LOCK(mbhc);
 	mbhc->in_swch_irq_handler = true;
 
@@ -891,6 +921,10 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 			 * is using internal micbias
 			 */
 			mbhc->mbhc_cb->micb_internal(codec, 1, true);
+#ifdef OPLUS_ARCH_EXTENDS
+		if (mbhc->mbhc_cb->set_micbias_value_switch)
+			mbhc->mbhc_cb->set_micbias_value_switch(codec, 2700000);
+#endif
 
 		/* Remove micbias pulldown */
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_PULLDOWN_CTRL, 0);
@@ -902,11 +936,20 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 			mbhc->mbhc_cb->enable_mb_source(mbhc, true);
 		mbhc->btn_press_intr = false;
 		mbhc->is_btn_press = false;
+#ifdef OPLUS_ARCH_EXTENDS
+		if (mbhc->mbhc_detection_logic == WCD_DETECTION_LEGACY)
+			schedule_delayed_work(&mbhc->hp_detect_work,
+				msecs_to_jiffies(HP_DETECT_WORK_DELAY_MS));
+		else
+#endif
 		if (mbhc->mbhc_fn)
 			mbhc->mbhc_fn->wcd_mbhc_detect_plug_type(mbhc);
 	} else if ((mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
 			&& !detection_type) {
 		/* Disable external voltage source to micbias if present */
+#ifdef OPLUS_ARCH_EXTENDS
+		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB_CTRL, 0);
+#endif
 		if (mbhc->mbhc_cb->enable_mb_source)
 			mbhc->mbhc_cb->enable_mb_source(mbhc, false);
 		/* Disable HW FSM */
@@ -975,6 +1018,9 @@ static irqreturn_t wcd_mbhc_mech_plug_detect_irq(int irq, void *data)
 	int r = IRQ_HANDLED;
 	struct wcd_mbhc *mbhc = data;
 
+#ifdef OPLUS_ARCH_EXTENDS
+	disable_irq_nosync(irq);
+#endif
 	pr_debug("%s: enter\n", __func__);
 	if (unlikely((mbhc->mbhc_cb->lock_sleep(mbhc, true)) == false)) {
 		pr_warn("%s: failed to hold suspend\n", __func__);
@@ -984,6 +1030,9 @@ static irqreturn_t wcd_mbhc_mech_plug_detect_irq(int irq, void *data)
 		wcd_mbhc_swch_irq_handler(mbhc);
 		mbhc->mbhc_cb->lock_sleep(mbhc, false);
 	}
+#ifdef OPLUS_ARCH_EXTENDS
+	enable_irq(irq);
+#endif
 	pr_debug("%s: leave %d\n", __func__, r);
 	return r;
 }
@@ -1147,7 +1196,9 @@ static irqreturn_t wcd_mbhc_release_handler(int irq, void *data)
 	 */
 	if (mbhc->mbhc_detection_logic == WCD_DETECTION_LEGACY &&
 		mbhc->current_plug == MBHC_PLUG_TYPE_HEADPHONE) {
+#ifndef OPLUS_ARCH_EXTENDS
 		wcd_mbhc_find_plug_and_report(mbhc, MBHC_PLUG_TYPE_HEADSET);
+#endif
 		goto exit;
 
 	}
@@ -1274,7 +1325,11 @@ static int wcd_mbhc_initialise(struct wcd_mbhc *mbhc)
 	if (mbhc->mbhc_cb->hph_pull_up_control)
 		mbhc->mbhc_cb->hph_pull_up_control(codec, I_DEFAULT);
 	else
+#ifdef OPLUS_ARCH_EXTENDS
+		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_HS_L_DET_PULL_UP_CTRL, 0);
+#else
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_HS_L_DET_PULL_UP_CTRL, 3);
+#endif
 
 	if (mbhc->mbhc_cfg->moisture_en && mbhc->mbhc_cb->mbhc_moisture_config)
 		mbhc->mbhc_cb->mbhc_moisture_config(mbhc);
@@ -1975,6 +2030,9 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_codec *codec,
 	init_waitqueue_head(&mbhc->wait_btn_press);
 	mutex_init(&mbhc->codec_resource_lock);
 
+#ifdef OPLUS_ARCH_EXTENDS
+	mbhc->mbhc_detection_logic = WCD_DETECTION_LEGACY;
+#endif
 	switch (mbhc->mbhc_detection_logic) {
 	case WCD_DETECTION_LEGACY:
 		wcd_mbhc_legacy_init(mbhc);

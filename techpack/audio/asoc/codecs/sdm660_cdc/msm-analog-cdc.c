@@ -59,7 +59,11 @@
 #define SPK_PMD 2
 #define SPK_PMU 3
 
+#ifdef OPLUS_ARCH_EXTENDS
+#define MICBIAS_DEFAULT_VAL 2700000
+#else
 #define MICBIAS_DEFAULT_VAL 1800000
+#endif
 #define MICBIAS_MIN_VAL 1600000
 #define MICBIAS_STEP_SIZE 50000
 
@@ -201,6 +205,10 @@ static void msm_anlg_cdc_set_auto_zeroing(struct snd_soc_codec *codec,
 static void msm_anlg_cdc_configure_cap(struct snd_soc_codec *codec,
 				       bool micbias1, bool micbias2);
 static bool msm_anlg_cdc_use_mb(struct snd_soc_codec *codec);
+#ifdef OPLUS_ARCH_EXTENDS
+static void msm_anlg_cdc_set_micb_v_switch(struct snd_soc_codec *codec,
+					   u32 voltage);
+#endif
 
 static int get_codec_version(struct sdm660_cdc_priv *sdm660_cdc)
 {
@@ -915,6 +923,9 @@ static const struct wcd_mbhc_cb mbhc_cb = {
 	.trim_btn_reg = msm_anlg_cdc_trim_btn_reg,
 	.compute_impedance = msm_anlg_cdc_mbhc_calc_impedance,
 	.set_micbias_value = msm_anlg_cdc_set_micb_v,
+#ifdef OPLUS_ARCH_EXTENDS
+	.set_micbias_value_switch = msm_anlg_cdc_set_micb_v_switch,
+#endif
 	.set_auto_zeroing = msm_anlg_cdc_set_auto_zeroing,
 	.get_hwdep_fw_cal = msm_anlg_cdc_get_hwdep_fw_cal,
 	.set_cap_mode = msm_anlg_cdc_configure_cap,
@@ -1582,6 +1593,46 @@ static int msm_anlg_cdc_ear_pa_boost_set(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+#ifdef OPLUS_ARCH_EXTENDS
+static int micbias_voltage_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
+	struct sdm660_cdc_priv *sdm660_cdc =
+				snd_soc_codec_get_drvdata(codec);
+	struct sdm660_cdc_pdata *pdata = sdm660_cdc->dev->platform_data;
+	int val = 0;
+
+	if (pdata) {
+		if (pdata->micbias.cfilt1_mv == 1800000)
+			val = 0;
+		else if (pdata->micbias.cfilt1_mv == 2700000)
+			val = 1;
+	}
+
+	return val;
+}
+
+static int micbias_voltage_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
+
+	switch (ucontrol->value.integer.value[0]) {
+	case 0:
+		msm_anlg_cdc_set_micb_v_switch(codec, 1800000);
+		break;
+	case 1:
+		msm_anlg_cdc_set_micb_v_switch(codec, 2700000);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+#endif
+
 static int msm_anlg_cdc_pa_gain_get(struct snd_kcontrol *kcontrol,
 				    struct snd_ctl_elem_value *ucontrol)
 {
@@ -1876,6 +1927,15 @@ static int msm_anlg_cdc_ext_spk_boost_set(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+#ifdef OPLUS_ARCH_EXTENDS
+static const char * const msm_anlg_cdc_micbias_v_switch_text[] = {
+	"V_1P80", "V_2P70"
+};
+static const struct soc_enum msm_anlg_cdc_micbias_v_switch_enum[] = {
+	SOC_ENUM_SINGLE_EXT(2, msm_anlg_cdc_micbias_v_switch_text),
+};
+#endif
+
 static const char * const msm_anlg_cdc_ear_pa_boost_ctrl_text[] = {
 		"DISABLE", "ENABLE"};
 static const struct soc_enum msm_anlg_cdc_ear_pa_boost_ctl_enum[] = {
@@ -1945,6 +2005,10 @@ static const struct snd_kcontrol_new msm_anlg_cdc_snd_controls[] = {
 					8, 0, analog_gain),
 	SOC_SINGLE_TLV("ADC3 Volume", MSM89XX_PMIC_ANALOG_TX_3_EN, 3,
 					8, 0, analog_gain),
+#ifdef OPLUS_ARCH_EXTENDS
+	SOC_ENUM_EXT("MicBias_V_Switch", msm_anlg_cdc_micbias_v_switch_enum[0],
+		micbias_voltage_get, micbias_voltage_put),
+#endif
 
 
 };
@@ -3929,6 +3993,25 @@ static void msm_anlg_cdc_set_micb_v(struct snd_soc_codec *codec)
 	snd_soc_update_bits(codec, MSM89XX_PMIC_ANALOG_MICB_1_VAL,
 			0xF8, (reg_val << 3));
 }
+
+#ifdef OPLUS_ARCH_EXTENDS
+static void msm_anlg_cdc_set_micb_v_switch(struct snd_soc_codec *codec,
+					   u32 voltage)
+{
+	struct sdm660_cdc_priv *sdm660_cdc = snd_soc_codec_get_drvdata(codec);
+	struct sdm660_cdc_pdata *pdata = sdm660_cdc->dev->platform_data;
+	u8 reg_val;
+
+	if (!pdata)
+		return;
+
+	pdata->micbias.cfilt1_mv = voltage;
+	reg_val = VOLTAGE_CONVERTER(pdata->micbias.cfilt1_mv, MICBIAS_MIN_VAL,
+				    MICBIAS_STEP_SIZE);
+	snd_soc_update_bits(codec, MSM89XX_PMIC_ANALOG_MICB_1_VAL,
+			    0xF8, (reg_val << 3));
+}
+#endif
 
 static void msm_anlg_cdc_set_boost_v(struct snd_soc_codec *codec)
 {

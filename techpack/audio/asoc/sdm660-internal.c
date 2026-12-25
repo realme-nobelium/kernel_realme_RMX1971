@@ -22,6 +22,10 @@
 #include "codecs/msm_sdw/msm_sdw.h"
 #include <linux/pm_qos.h>
 
+#ifdef OPLUS_ARCH_EXTENDS
+#include <soc/oppo/oppo_project.h>
+#endif
+
 #define __CHIPSET__ "SDM660 "
 #define MSM_DAILINK_NAME(name) (__CHIPSET__#name)
 
@@ -29,6 +33,12 @@
 
 #define WCN_CDC_SLIM_RX_CH_MAX 2
 #define WCN_CDC_SLIM_TX_CH_MAX 3
+
+#ifdef OPLUS_ARCH_EXTENDS
+static unsigned long clk_on_jiffies;
+static unsigned long clk_off_jiffies;
+static unsigned int clk_switch_us = 52 * 1000;
+#endif
 
 #define WSA8810_NAME_1 "wsa881x.20170211"
 #define WSA8810_NAME_2 "wsa881x.20170212"
@@ -943,17 +953,38 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 	struct msm_asoc_mach_data *pdata = NULL;
 	struct snd_soc_codec *codec = snd_soc_dapm_to_codec(w->dapm);
 	int ret = 0;
+#ifdef OPLUS_ARCH_EXTENDS
+	static bool dmic_active;
+	unsigned int interval_us;
+#endif
 
 	pdata = snd_soc_card_get_drvdata(codec->component.card);
 	pr_debug("%s: event = %d\n", __func__, event);
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+#ifdef OPLUS_ARCH_EXTENDS
+		if (is_project(OPPO_18097) && !dmic_active &&
+		    jiffies > clk_off_jiffies &&
+		    (jiffies - clk_off_jiffies) <
+		    usecs_to_jiffies(clk_switch_us)) {
+			interval_us = jiffies_to_usecs(jiffies - clk_off_jiffies);
+			if (interval_us < clk_switch_us)
+				usleep_range(clk_switch_us - interval_us,
+					     clk_switch_us - interval_us + 50);
+		}
+#endif
 		ret = msm_cdc_pinctrl_select_active_state(pdata->dmic_gpio_p);
 		if (ret < 0) {
 			pr_err("%s: gpio set cannot be activated %sd",
 					__func__, "dmic_gpio");
 			return ret;
 		}
+#ifdef OPLUS_ARCH_EXTENDS
+		if (is_project(OPPO_18097) && !dmic_active) {
+			dmic_active = true;
+			clk_on_jiffies = jiffies;
+		}
+#endif
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		ret = msm_cdc_pinctrl_select_sleep_state(pdata->dmic_gpio_p);
@@ -962,6 +993,10 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 					__func__, "dmic_gpio");
 			return ret;
 		}
+#ifdef OPLUS_ARCH_EXTENDS
+		if (is_project(OPPO_18097))
+			dmic_active = false;
+#endif
 		break;
 	default:
 		pr_err("%s: invalid DAPM event %d\n", __func__, event);
@@ -1197,14 +1232,33 @@ static int msm_int_mi2s_snd_startup(struct snd_pcm_substream *substream)
 static void msm_int_mi2s_snd_shutdown(struct snd_pcm_substream *substream)
 {
 	int ret;
+#ifdef OPLUS_ARCH_EXTENDS
+	unsigned int interval_us;
+#endif
 
 	pr_debug("%s(): substream = %s  stream = %d\n", __func__,
 			substream->name, substream->stream);
+
+#ifdef OPLUS_ARCH_EXTENDS
+	if (is_project(OPPO_18097) && substream->stream == 1 &&
+	    jiffies > clk_on_jiffies &&
+	    (jiffies - clk_on_jiffies) < usecs_to_jiffies(clk_switch_us)) {
+		interval_us = jiffies_to_usecs(jiffies - clk_on_jiffies);
+		if (interval_us < clk_switch_us)
+			usleep_range(clk_switch_us - interval_us,
+				     clk_switch_us - interval_us + 50);
+	}
+#endif
 
 	ret = int_mi2s_set_sclk(substream, false);
 	if (ret < 0)
 		pr_err("%s:clock disable failed; ret=%d\n", __func__,
 				ret);
+
+#ifdef OPLUS_ARCH_EXTENDS
+	if (is_project(OPPO_18097) && substream->stream == 1 && ret >= 0)
+		clk_off_jiffies = jiffies;
+#endif
 }
 
 static void *def_msm_int_wcd_mbhc_cal(void)
@@ -1219,7 +1273,11 @@ static void *def_msm_int_wcd_mbhc_cal(void)
 		return NULL;
 
 #define S(X, Y) ((WCD_MBHC_CAL_PLUG_TYPE_PTR(msm_int_wcd_cal)->X) = (Y))
+#ifdef OPLUS_ARCH_EXTENDS
+	S(v_hs_max, 1700);
+#else
 	S(v_hs_max, 1500);
+#endif
 #undef S
 #define S(X, Y) ((WCD_MBHC_CAL_BTN_DET_PTR(msm_int_wcd_cal)->X) = (Y))
 	S(num_btn, WCD_MBHC_DEF_BUTTONS);
@@ -1242,6 +1300,18 @@ static void *def_msm_int_wcd_mbhc_cal(void)
 	 * 210-290 == Button 2
 	 * 360-680 == Button 3
 	 */
+#ifdef OPLUS_ARCH_EXTENDS
+	btn_low[0] = 60;
+	btn_high[0] = 130;
+	btn_low[1] = 131;
+	btn_high[1] = 131;
+	btn_low[2] = 253;
+	btn_high[2] = 253;
+	btn_low[3] = 425;
+	btn_high[3] = 425;
+	btn_low[4] = 426;
+	btn_high[4] = 426;
+#else
 	btn_low[0] = 75;
 	btn_high[0] = 75;
 	btn_low[1] = 150;
@@ -1252,6 +1322,7 @@ static void *def_msm_int_wcd_mbhc_cal(void)
 	btn_high[3] = 450;
 	btn_low[4] = 500;
 	btn_high[4] = 500;
+#endif
 
 	return msm_int_wcd_cal;
 }
@@ -1877,6 +1948,9 @@ static struct snd_soc_dai_link msm_int_dai[] = {
 		.platform_name = "msm-pcm-hostless",
 		.dynamic = 1,
 		.dpcm_capture = 1,
+#ifdef OPLUS_ARCH_EXTENDS
+		.dpcm_playback = 1,
+#endif
 		.trigger = {SND_SOC_DPCM_TRIGGER_POST,
 			    SND_SOC_DPCM_TRIGGER_POST},
 		.no_host_mode = SND_SOC_DAI_LINK_NO_HOST,
@@ -2744,6 +2818,26 @@ static struct snd_soc_dai_link msm_int_be_dai[] = {
 	},
 };
 
+#ifdef OPLUS_ARCH_EXTENDS
+static struct snd_soc_dai_link tfa98xx_be_dai_links[] = {
+	{
+		.name = LPASS_BE_TERT_MI2S_RX,
+		.stream_name = "Tertiary MI2S Playback",
+		.cpu_dai_name = "msm-dai-q6-mi2s.2",
+		.platform_name = "msm-pcm-routing",
+		.codec_name = "tfa98xx.2-0035",
+		.codec_dai_name = "tfa98xx-aif-2-35",
+		.no_pcm = 1,
+		.dpcm_playback = 1,
+		.id = MSM_BACKEND_DAI_TERTIARY_MI2S_RX,
+		.be_hw_params_fixup = msm_common_be_hw_params_fixup,
+		.ops = &msm_mi2s_be_ops,
+		.ignore_suspend = 1,
+		.ignore_pmdown_time = 1,
+	},
+};
+#endif
+
 static struct snd_soc_dai_link msm_mi2s_be_dai_links[] = {
 	{
 		.name = LPASS_BE_PRI_MI2S_RX,
@@ -3204,6 +3298,11 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 	struct snd_soc_card *card = &sdm660_card;
 	struct snd_soc_dai_link *dailink;
 	int len1;
+#ifdef OPLUS_ARCH_EXTENDS
+	int i;
+	const char *product_name = NULL;
+	struct snd_soc_dai_link *temp_link;
+#endif
 
 	card->name = dev_name(dev);
 	len1 = ARRAY_SIZE(msm_int_dai);
@@ -3225,6 +3324,25 @@ static struct snd_soc_card *msm_int_populate_sndcard_dailinks(
 
 	if (of_property_read_bool(dev->of_node,
 				  "qcom,mi2s-audio-intf")) {
+#ifdef OPLUS_ARCH_EXTENDS
+		if (!of_property_read_string(dev->of_node, "oppo,speaker-pa",
+					     &product_name)) {
+			for (i = 0; i < ARRAY_SIZE(msm_mi2s_be_dai_links); i++) {
+				temp_link = &msm_mi2s_be_dai_links[i];
+				if (temp_link->id !=
+				    MSM_BACKEND_DAI_TERTIARY_MI2S_RX)
+					continue;
+				if (!strcmp(product_name, "nxp") &&
+				    soc_find_component(NULL,
+					tfa98xx_be_dai_links[0].codec_name)) {
+					memcpy(temp_link,
+					       &tfa98xx_be_dai_links[0],
+					       sizeof(tfa98xx_be_dai_links[0]));
+					break;
+				}
+			}
+		}
+#endif
 		memcpy(dailink + len1,
 		       msm_mi2s_be_dai_links,
 		       sizeof(msm_mi2s_be_dai_links));
