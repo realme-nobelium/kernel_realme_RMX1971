@@ -6,6 +6,10 @@ obj-y += adsp_shmem/
 obj-$(CONFIG_MSM_VIDC_V4L2) += vidc/
 obj-$(CONFIG_MSM_VIDC_3X_V4L2) += vidc_3x/
 obj-y += sde/
+ifeq ($(CONFIG_MACH_REALME_RMX1971),y)
+# realme RMX1971 camera sensor/CSIPHY fixes and HAL ABI
+KBUILD_CFLAGS += -DVENDOR_EDIT_REALME
+endif
 ifeq ($(CONFIG_SPECTRA2_CAMERA), y)
 obj-$(CONFIG_SPECTRA_CAMERA) += camera_v3/
 else
