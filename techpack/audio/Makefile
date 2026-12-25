@@ -7,6 +7,10 @@ ifeq ($(CONFIG_ARCH_SDM670), y)
 include $(srctree)/techpack/audio/config/sdm670auto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sdm670auto.conf)
 endif
+ifeq ($(CONFIG_MACH_REALME_RMX1971),y)
+CONFIG_SND_SOC_TFA98XX := y
+export CONFIG_SND_SOC_TFA98XX
+endif
 ifeq ($(CONFIG_ARCH_SDXPOORWILLS), y)
 include $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf)
