@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* RMX1971 base-side amendments on top of qcom/sdm710.dtsi. */
+
+#include "soc.dtsi"
+#include "pm660.dtsi"
+#include "ion.dtsi"
+#include "qupv3.dtsi"
+#include "sde.dtsi"
+#include "pinctrl.dtsi"
+#include "audio.dtsi"
+#include "thermal.dtsi"
+#include "usb-common.dtsi"
