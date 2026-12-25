@@ -1,0 +1,17 @@
+menuconfig OPPO_FINGERPRINT
+	bool "OPLUS fingerprint"
+	depends on SPI_MASTER
+	help
+	  Say Y here to enable OPLUS fingerprint support.
+
+if OPPO_FINGERPRINT
+
+config OPPO_FINGERPRINT_QCOM
+	tristate "Fingerprint base on QCOM"
+	default n
+
+config OPPO_FINGERPRINT_FPC
+	tristate "Fingerprint base on FPC capacitive chip"
+	default n
+
+endif # OPPO_FINGERPRINT
