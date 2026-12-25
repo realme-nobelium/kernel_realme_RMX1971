@@ -1,0 +1,25 @@
+config TOUCHPANEL_OPPO
+	bool "OPPO touchpanel driver"
+	help
+	  Say Y here to enable the OPPO touchpanel framework.
+
+config TOUCHIRQ_UPDATE_QOS
+	bool "OPPO touchpanel driver update qos"
+	help
+	  Say Y here if you want to update qos value in the irq handler.
+
+config TOUCHPANEL_MULTI_NOFLASH
+	bool "Multiple noflash touch panels"
+	help
+	  Say Y here if you have multiple noflash touchscreen modules.
+
+config TOUCHPANEL_HIMAX
+	bool "Himax touchpanel support"
+	help
+	  Say Y here to enable the Himax touchpanel driver.
+
+if TOUCHPANEL_HIMAX
+source "drivers/input/touchscreen/oppo_touchscreen/Himax/Kconfig"
+endif
+
+source "drivers/input/touchscreen/oppo_touchscreen/util_interface/Kconfig"
