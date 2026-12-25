@@ -412,13 +412,6 @@ KBUILD_LDFLAGS_MODULE := -T $(srctree)/scripts/module-common.lds
 GCC_PLUGINS_CFLAGS :=
 CLANG_FLAGS :=
 
-# realme vendor feature macros used by the imported device drivers
-KBUILD_CFLAGS += -DVENDOR_EDIT -DOPLUS_FEATURE_CHG_BASIC
-KBUILD_CFLAGS += -DOPLUS_CHG_SUSPEND_UI_SOC_OPT
-KBUILD_CFLAGS += -DOPLUS_BUG_STABILITY
-KBUILD_CPPFLAGS += -DVENDOR_EDIT -DOPLUS_FEATURE_CHG_BASIC
-KBUILD_CPPFLAGS += -DOPLUS_CHG_SUSPEND_UI_SOC_OPT
-KBUILD_CPPFLAGS += -DOPLUS_BUG_STABILITY
 
 # Read KERNELRELEASE from include/config/kernel.release (if it exists)
 KERNELRELEASE = $(shell cat include/config/kernel.release 2> /dev/null)
@@ -712,6 +705,16 @@ ARCH_AFLAGS :=
 ARCH_CFLAGS :=
 include arch/$(SRCARCH)/Makefile
 
+
+ifeq ($(CONFIG_MACH_REALME_RMX1971),y)
+# realme vendor feature macros used by the imported device drivers
+KBUILD_CFLAGS += -DVENDOR_EDIT -DOPLUS_FEATURE_CHG_BASIC
+KBUILD_CFLAGS += -DOPLUS_CHG_SUSPEND_UI_SOC_OPT
+KBUILD_CFLAGS += -DOPLUS_BUG_STABILITY
+KBUILD_CPPFLAGS += -DVENDOR_EDIT -DOPLUS_FEATURE_CHG_BASIC
+KBUILD_CPPFLAGS += -DOPLUS_CHG_SUSPEND_UI_SOC_OPT
+KBUILD_CPPFLAGS += -DOPLUS_BUG_STABILITY
+endif
 KBUILD_CFLAGS	+= $(call cc-option,-fno-delete-null-pointer-checks,)
 KBUILD_CFLAGS	+= $(call cc-disable-warning,frame-address,)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, format-truncation)
