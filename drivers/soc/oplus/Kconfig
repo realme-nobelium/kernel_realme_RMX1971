@@ -1,0 +1,8 @@
+config OPLUS_SYSTEM_KERNEL_QCOM
+	bool "OPLUS system kernel on Qualcomm platforms"
+	default y
+	help
+	  Selects the Qualcomm implementation of the OPLUS project and
+	  boot mode helpers.
+
+source "drivers/soc/oplus/system/Kconfig"
