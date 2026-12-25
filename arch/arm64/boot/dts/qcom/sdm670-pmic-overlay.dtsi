@@ -30,14 +30,18 @@
 				   "usbin_i",
 				   "usbin_v";
 
+#ifndef RMX1971_BOARD_DTS
 		qcom,wipower-max-uw = <5000000>;
+#endif
 
 		dpdm-supply = <&qusb_phy0>;
 
 		qcom,thermal-mitigation
 				= <3000000 2500000 2000000 1500000
 					1000000 500000>;
+#ifndef RMX1971_BOARD_DTS
 		qcom,auto-recharge-soc;
+#endif
 
 		qcom,chgr@1000 {
 			reg = <0x1000 0x100>;
