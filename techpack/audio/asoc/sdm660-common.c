@@ -220,7 +220,11 @@ static bool msm_swap_gnd_mic(struct snd_soc_codec *codec, bool active);
 static struct wcd_mbhc_config mbhc_cfg = {
 	.read_fw_bin = false,
 	.calibration = NULL,
+#ifdef OPLUS_ARCH_EXTENDS
+	.detect_extn_cable = false,
+#else
 	.detect_extn_cable = true,
+#endif
 	.mono_stero_detection = false,
 	.swap_gnd_mic = NULL,
 	.hs_ext_micbias = true,
@@ -3381,6 +3385,12 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 	}
 	if (pdata->snd_card_val != INT_SND_CARD)
 		msm_ext_register_audio_notifier(pdev);
+#ifdef OPLUS_ARCH_EXTENDS
+	if (pdata->snd_card_val == INT_SND_CARD) {
+		if (msm_cdc_pinctrl_select_sleep_state(pdata->dmic_gpio_p))
+			dev_err(&pdev->dev, "failed to set dmic pin sleep state\n");
+	}
+#endif
 
 	return 0;
 err:

@@ -38,6 +38,10 @@
 #define ULL_SUPPORTED_BITS_PER_SAMPLE 16
 #define ULL_SUPPORTED_SAMPLE_RATE 48000
 
+#ifdef OPLUS_ARCH_EXTENDS
+#define VOICE_TOPOLOGY_LVIMFQ_TX_DM 0x1000BFF5
+#endif
+
 #ifndef CONFIG_DOLBY_DAP
 #undef DOLBY_ADM_COPP_TOPOLOGY_ID
 #define DOLBY_ADM_COPP_TOPOLOGY_ID 0xFFFFFFFE
@@ -2495,6 +2499,14 @@ int adm_open(int port_id, int path, int rate, int channel_mode, int topology,
 	    (topology == VPM_TX_DM_FLUENCE_COPP_TOPOLOGY) ||
 	    (topology == VPM_TX_DM_RFECNS_COPP_TOPOLOGY))
 		rate = 16000;
+#ifdef OPLUS_ARCH_EXTENDS
+	if ((topology == VOICE_TOPOLOGY_LVIMFQ_TX_DM) &&
+	    (rate != ADM_CMD_COPP_OPEN_SAMPLE_RATE_48K)) {
+		pr_debug("%s: forcing 48 kHz for topology 0x%x\n",
+			 __func__, topology);
+		rate = 48000;
+	}
+#endif
 
 	/*
 	 * Routing driver reuses the same adm for streams with the same
