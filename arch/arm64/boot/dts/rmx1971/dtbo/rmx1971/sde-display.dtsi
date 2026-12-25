@@ -1,0 +1,122 @@
+/* Copyright (c) 2018, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+&soc {
+	qcom,dsi-display@0 {
+		status = "disabled";
+	};
+	qcom,dsi-display@1 {
+		status = "disabled";
+	};
+	qcom,dsi-display@2 {
+		status = "disabled";
+	};
+	qcom,dsi-display@3 {
+		status = "disabled";
+	};
+	qcom,dsi-display@4 {
+		status = "disabled";
+	};
+	qcom,dsi-display@5 {
+		status = "disabled";
+	};
+	qcom,dsi-display@6 {
+		status = "disabled";
+	};
+	qcom,dsi-display@7 {
+		status = "disabled";
+	};
+	qcom,dsi-display@8 {
+		status = "disabled";
+	};
+	qcom,dsi-display@9 {
+		status = "disabled";
+	};
+	qcom,dsi-display@10 {
+		status = "disabled";
+	};
+	qcom,dsi-display@11 {
+		status = "disabled";
+	};
+	qcom,dsi-display@12 {
+		status = "disabled";
+	};
+	qcom,dsi-display@13 {
+		status = "disabled";
+	};
+	qcom,dsi-display@14 {
+		status = "disabled";
+	};
+	qcom,dsi-display@15 {
+		status = "disabled";
+	};
+	qcom,dsi-display@16 {
+		status = "disabled";
+	};
+	qcom,dsi-display@20 {
+		status = "disabled";
+	};
+	qcom,dsi-display@21 {
+		status = "disabled";
+	};
+	qcom,dsi-display@17 {
+		status = "disabled";
+	};
+	qcom,dsi-display@18 {
+		status = "disabled";
+	};
+	qcom,dsi-display@19 {
+		status = "disabled";
+	};
+	dsi_oppo18621dsjm_hx83112a_1080_2340_video_display: qcom,dsi-display@22 {
+		compatible = "qcom,dsi-display";
+		label = "dsi_oppo18621dsjm_hx83112a_1080_2340_video_display";
+		qcom,display-type = "primary";
+		qcom,dsi-ctrl = <&mdss_dsi0>;
+		qcom,dsi-phy = <&mdss_dsi_phy0>;
+		clocks = <&mdss_dsi0_pll BYTECLK_MUX_0_CLK>,
+					 <&mdss_dsi0_pll PCLK_MUX_0_CLK>,
+					 <&mdss_dsi0_pll BYTECLK_SRC_0_CLK>,
+					 <&mdss_dsi0_pll PCLK_SRC_0_CLK>,
+					 <&mdss_dsi0_pll SHADOW_BYTECLK_SRC_0_CLK>,
+					 <&mdss_dsi0_pll SHADOW_PCLK_SRC_0_CLK>;
+		clock-names = "mux_byte_clk", "mux_pixel_clk",
+					      "src_byte_clk", "src_pixel_clk",
+					      "shadow_byte_clk", "shadow_pixel_clk";
+		pinctrl-names = "panel_active", "panel_suspend";
+		pinctrl-0 = <&sde_dsi_active &sde_te_active>;
+		pinctrl-1 = <&sde_dsi_suspend &sde_te_suspend>;
+		qcom,platform-te-gpio = <&tlmm 10 0>;
+		qcom,platform-reset-gpio = <&tlmm 26 0>;
+		qcom,platform-en-gpio = <&tlmm 4 0>;
+		qcom,dsi-display-active;
+		qcom,dsi-panel = <&dsi_oppo18621dsjm_hx83112a_1080_2340_video>;
+		vddio-supply = <&pm660_l8>;
+		lab-supply = <&lcdb_ldo_vreg>;
+		ibb-supply = <&lcdb_ncp_vreg>;
+	};
+};
+&sde_dp {
+	pinctrl-0 = <&sde_dp_usbplug_cc_active>;
+	pinctrl-1 = <&sde_dp_usbplug_cc_suspend>;
+	status = "disabled";
+};
+&mdss_mdp {
+	connectors = <&sde_rscc &sde_wb>;
+};
+&dsi_panel_pwr_supply_labibb_amoled {
+	qcom,panel-supply-entry@1 {
+		qcom,supply-min-voltage = <3008000>;
+		qcom,supply-max-voltage = <3008000>;
+		qcom,supply-post-on-sleep = <0>;
+	};
+};
