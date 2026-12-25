@@ -15,6 +15,7 @@ source "drivers/soc/versatile/Kconfig"
 
 if MACH_REALME_RMX1971
 source "drivers/soc/oplus/Kconfig"
+source "drivers/soc/oppo/Kconfig"
 endif
 
 endmenu
