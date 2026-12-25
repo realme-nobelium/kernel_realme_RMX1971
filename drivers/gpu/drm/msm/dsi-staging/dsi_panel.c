@@ -21,7 +21,14 @@
 #include <linux/firmware.h>
 
 #include "dsi_panel.h"
+#include <linux/dsi_oppo_support.h>
 #include "dsi_ctrl_hw.h"
+
+#ifdef OPLUS_BUG_STABILITY
+#include <soc/oppo/oppo_project.h>
+#endif /* OPLUS_BUG_STABILITY */
+
+
 
 /**
  * topology is currently defined by a set of following 3 values:
@@ -42,6 +49,11 @@
 #define DEFAULT_PANEL_JITTER_ARRAY_SIZE		2
 #define MAX_PANEL_JITTER		10
 #define DEFAULT_PANEL_PREFILL_LINES	25
+
+#ifdef VENDOR_EDIT
+extern void lcd_queue_load_tp_fw(void);
+static int tp_black_power_on_ff_flag = 0;
+#endif/*VENDOR_EDIT*/
 
 enum dsi_dsc_ratio_type {
 	DSC_8BPC_8BPP,
@@ -99,7 +111,19 @@ static char dsi_dsc_rc_range_max_qp_1_1_scr1[][15] = {
  */
 static char dsi_dsc_rc_range_bpg_offset[] = {2, 0, 0, -2, -4, -6, -8, -8,
 		-8, -10, -10, -12, -12, -12, -12};
+#ifdef VENDOR_EDIT
+//add for tp black gesture
+extern int tp_gesture_enable_flag(void);
+static int mdss_tp_black_gesture_status(void){
+	int ret = 0;
+	/*default disable tp gesture*/
 
+	//tp add the interface for check black status to ret
+	ret = tp_gesture_enable_flag();
+	pr_err("%s: ret = %d\n", __func__, ret);
+	return ret;
+}
+#endif /*VENDOR_EDIT*/
 int dsi_dsc_create_pps_buf_cmd(struct msm_display_dsc_info *dsc, char *buf,
 				int pps_id)
 {
@@ -656,15 +680,55 @@ static void dsi_panel_exd_disable(struct dsi_panel *panel)
 		gpio_set_value(e_config->switch_power, 0);
 }
 
-static int dsi_panel_power_on(struct dsi_panel *panel)
+#ifdef VENDOR_EDIT
+static int dsi_panel_1p8_on_off(struct dsi_panel *panel , int value)
 {
 	int rc = 0;
 
+	if (gpio_is_valid(panel->reset_config.disp_en_gpio)) {
+		rc = gpio_direction_output(panel->reset_config.disp_en_gpio, value);
+		if (rc) {
+			pr_err("unable to set dir for disp gpio rc=%d\n", rc);
+		}
+	}
+	return rc;
+}
+#endif
+
+static int dsi_panel_power_on(struct dsi_panel *panel)
+{
+	int rc = 0;
+    pr_err("%s:project_name = %d\n",__func__, get_project());
+
+#ifndef OPLUS_BUG_STABILITY
+/* Jinzhu.Han@RM.MM.LCD.stability 2019.11.23. Add for compatibility*/
 	rc = dsi_pwr_enable_regulator(&panel->power_info, true);
 	if (rc) {
 		pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
 		goto exit;
 	}
+#else
+	if ((get_project() == 18621) || (get_project() == 19691)) {
+        if((0 == mdss_tp_black_gesture_status())||(1 == tp_black_power_on_ff_flag))
+        {
+            pr_err("%s:tp_black_power_on_ff_flag = %d\n",__func__,tp_black_power_on_ff_flag);
+            tp_black_power_on_ff_flag = 0;
+            dsi_panel_1p8_on_off(panel,true);
+
+            rc = dsi_pwr_enable_regulator(&panel->power_info, true);
+            if (rc) {
+                pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
+                goto exit;
+            }
+        }
+	} else {
+        rc = dsi_pwr_enable_regulator(&panel->power_info, true);
+        if (rc) {
+            pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
+            goto exit;
+        }
+	}
+#endif /*OPLUS_BUG_STABILITY */
 
 	rc = dsi_panel_set_pinctrl_state(panel, true);
 	if (rc) {
@@ -703,12 +767,15 @@ exit:
 	return rc;
 }
 
+
 static int dsi_panel_power_off(struct dsi_panel *panel)
 {
 	int rc = 0;
-
+	pr_err("%s:project_name = %d\n",__func__, get_project());
 	dsi_panel_exd_disable(panel);
 
+#ifndef OPLUS_BUG_STABILITY
+/* Jinzhu.Han@RM.MM.LCD.stability 2019.11.23. Add for compatibility*/
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
@@ -727,10 +794,72 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 	rc = dsi_pwr_enable_regulator(&panel->power_info, false);
 	if (rc)
 		pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
+#else
+	if ((get_project() == 18621) || (get_project() == 19691)) {
+        if (gpio_is_valid(panel->reset_config.disp_en_gpio))
+            gpio_set_value(panel->reset_config.disp_en_gpio, 0);
+
+        if(0 == mdss_tp_black_gesture_status()){
+            pr_debug("rm to enable reset with tp tp_gesture_enable_flag\n");
+            if (gpio_is_valid(panel->reset_config.reset_gpio)){
+                gpio_set_value(panel->reset_config.reset_gpio, 0);
+                pr_debug("rm to reset_gpio 0 with tp tp_gesture_enable_flag\n");
+            }
+            msleep(25);
+        }else{
+            pr_debug("rm to disable reset with tp tp_gesture_enable_flag\n");
+            if (gpio_is_valid(panel->reset_config.reset_gpio)){
+                gpio_set_value(panel->reset_config.reset_gpio, 1);
+                pr_debug("rm to reset_gpio 1 with tp tp_gesture_enable_flag\n");
+            }
+        }
+
+        if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
+            gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
+
+        rc = dsi_panel_set_pinctrl_state(panel, false);
+        if (rc) {
+            pr_err("[%s] failed set pinctrl state, rc=%d\n", panel->name,
+                rc);
+        }
+
+        if(0 == mdss_tp_black_gesture_status())
+        {
+            tp_black_power_on_ff_flag = 1;
+            pr_debug("%s:tp_black_power_on_ff_flag = %d\n",__func__,tp_black_power_on_ff_flag);
+            pr_debug("rm to dsi_panel_power_off regulators enable with tp tp_gesture_enable_flag\n");
+            rc = dsi_pwr_enable_regulator(&panel->power_info, false);
+            if (rc)
+                pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
+            dsi_panel_1p8_on_off(panel,false);
+        }
+	} else {
+        if (gpio_is_valid(panel->reset_config.disp_en_gpio))
+            gpio_set_value(panel->reset_config.disp_en_gpio, 0);
+
+        if (gpio_is_valid(panel->reset_config.reset_gpio))
+            gpio_set_value(panel->reset_config.reset_gpio, 0);
+
+        if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
+            gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
+
+        rc = dsi_panel_set_pinctrl_state(panel, false);
+        if (rc) {
+            pr_err("[%s] failed set pinctrl state, rc=%d\n", panel->name,
+                rc);
+        }
+
+        rc = dsi_pwr_enable_regulator(&panel->power_info, false);
+        if (rc)
+            pr_err("[%s] failed to enable vregs, rc=%d\n", panel->name, rc);
+    }
+#endif /*OPLUS_BUG_STABILITY */
 
 	return rc;
 }
-static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
+
+
+int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 				enum dsi_cmd_set_type type)
 {
 	int rc = 0, i = 0;
@@ -740,7 +869,6 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	enum dsi_cmd_set_state state;
 	struct dsi_display_mode *mode;
 	const struct mipi_dsi_host_ops *ops = panel->host->ops;
-
 	if (!panel || !panel->cur_mode)
 		return -EINVAL;
 
@@ -752,7 +880,6 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	cmds = mode->priv_info->cmd_sets[type].cmds;
 	count = mode->priv_info->cmd_sets[type].count;
 	state = mode->priv_info->cmd_sets[type].state;
-
 	if (count == 0) {
 		pr_debug("[%s] No commands to be sent for state(%d)\n",
 			 panel->name, type);
@@ -1748,6 +1875,10 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command",
 	"qcom,mdss-dsi-post-mode-switch-on-command",
+	"qcom,mdss-dsi-cabc-off-command",
+	"qcom,mdss-dsi-cabc-ui-command",
+	"qcom,mdss-dsi-cabc-still-image-command",
+	"qcom,mdss-dsi-cabc-video-command",
 };
 
 const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
@@ -1772,6 +1903,10 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command-state",
 	"qcom,mdss-dsi-post-mode-switch-on-command-state",
+	"qcom,mdss-dsi-cabc-off-command-state",
+	"qcom,mdss-dsi-cabc-ui-command-state",
+	"qcom,mdss-dsi-cabc-still-image-command-state",
+	"qcom,mdss-dsi-cabc-video-command-state",
 };
 
 static int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
@@ -2298,7 +2433,6 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel,
 {
 	int rc = 0;
 	const char *bl_type;
-	const char *data;
 	u32 val = 0;
 
 	bl_type = of_get_property(of_node,
@@ -2316,17 +2450,6 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel,
 		pr_debug("[%s] bl-pmic-control-type unknown-%s\n",
 			 panel->name, bl_type);
 		panel->bl_config.type = DSI_BACKLIGHT_UNKNOWN;
-	}
-
-	data = of_get_property(of_node, "qcom,bl-update-flag", NULL);
-	if (!data) {
-		panel->bl_config.bl_update = BL_UPDATE_NONE;
-	} else if (!strcmp(data, "delay_until_first_frame")) {
-		panel->bl_config.bl_update = BL_UPDATE_DELAY_UNTIL_FIRST_FRAME;
-	} else {
-		pr_debug("[%s] No valid bl-update-flag: %s\n",
-						panel->name, data);
-		panel->bl_config.bl_update = BL_UPDATE_NONE;
 	}
 
 	panel->bl_config.bl_scale = MAX_BL_SCALE_LEVEL;
@@ -3778,12 +3901,16 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 
 	if (panel->type == EXT_BRIDGE)
 		return 0;
-
+#ifdef VENDOR_EDIT
+#endif
 	mutex_lock(&panel->panel_lock);
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_LP1);
 	if (rc)
 		pr_err("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef VENDOR_EDIT
+	set_oppo_display_power_status(OPPO_DISPLAY_POWER_DOZE);
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -3799,12 +3926,16 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 
 	if (panel->type == EXT_BRIDGE)
 		return 0;
-
+#ifdef VENDOR_EDIT
+#endif
 	mutex_lock(&panel->panel_lock);
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_LP2);
 	if (rc)
 		pr_err("[%s] failed to send DSI_CMD_SET_LP2 cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef VENDOR_EDIT
+	set_oppo_display_power_status(OPPO_DISPLAY_POWER_DOZE_SUSPEND);
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -3820,12 +3951,16 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 
 	if (panel->type == EXT_BRIDGE)
 		return 0;
-
+#ifdef VENDOR_EDIT
+#endif
 	mutex_lock(&panel->panel_lock);
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
 	if (rc)
 		pr_err("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
 		       panel->name, rc);
+#ifdef VENDOR_EDIT
+	set_oppo_display_power_status(OPPO_DISPLAY_POWER_ON);
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -3852,6 +3987,12 @@ int dsi_panel_prepare(struct dsi_panel *panel)
 			goto error;
 		}
 	}
+#ifdef VENDOR_EDIT
+	lcd_queue_load_tp_fw();
+#endif/*VENDOR_EDIT*/
+	//#ifdef OPLUS_BUG_STABILITY
+	usleep_range(5 * 1000, 5 * 1000);
+	//#endif /* OPLUS_BUG_STABILITY */
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_PRE_ON);
 	if (rc) {
@@ -4041,6 +4182,8 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	if (panel->type == EXT_BRIDGE)
 		return 0;
 
+#ifdef VENDOR_EDIT
+#endif
 	mutex_lock(&panel->panel_lock);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON);
@@ -4049,6 +4192,11 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		       panel->name, rc);
 	}
 	panel->panel_initialized = true;
+#ifdef VENDOR_EDIT
+#endif
+#ifdef VENDOR_EDIT
+	set_oppo_display_power_status(OPPO_DISPLAY_POWER_ON);
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -4115,7 +4263,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 
 	if (panel->type == EXT_BRIDGE)
 		return 0;
-
+#ifdef VENDOR_EDIT
+#endif
 	mutex_lock(&panel->panel_lock);
 
 	/* Avoid sending panel off commands when ESD recovery is underway */
@@ -4128,8 +4277,13 @@ int dsi_panel_disable(struct dsi_panel *panel)
 		}
 	}
 	panel->panel_initialized = false;
+#ifdef VENDOR_EDIT
+#endif /* VENDOR_EDIT */
 
 error:
+#ifdef VENDOR_EDIT
+	set_oppo_display_power_status(OPPO_DISPLAY_POWER_OFF);
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
