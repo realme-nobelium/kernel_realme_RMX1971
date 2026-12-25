@@ -1,0 +1,14 @@
+# realme configuration options
+
+config MACH_REALME
+	bool "realme device"
+	depends on ARCH_QCOM
+	help
+	  Support for realme products.
+
+config MACH_REALME_RMX1971
+	bool "realme RMX1971 board"
+	depends on ARCH_QCOM
+	select MACH_REALME
+	help
+	  Support for the realme 5 Pro (RMX1971).
