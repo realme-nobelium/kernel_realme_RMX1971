@@ -367,8 +367,22 @@ static bool dsi_bridge_mode_fixup(struct drm_bridge *bridge,
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_VRR)) &&
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_DYN_CLK)) &&
 			(!crtc_state->active_changed ||
-			 display->is_cont_splash_enabled))
-			dsi_mode.dsi_mode_flags |= DSI_MODE_FLAG_DMS;
+			 display->is_cont_splash_enabled)) {
+			/*
+			 * DMS is not supported for video mode panels before
+			 * the continuous splash handoff is done on the first
+			 * frame. Promoting it here makes dsi_display_prepare()
+			 * bail out and leaves the DSI controller state out of
+			 * sync with the hardware, so the panel never gets its
+			 * power-off commands on the first screen off.
+			 */
+			if (display->config.panel_mode == DSI_OP_VIDEO_MODE &&
+			    display->is_cont_splash_enabled)
+				pr_info("[%s] skipping DMS on first frame\n",
+					display->name);
+			else
+				dsi_mode.dsi_mode_flags |= DSI_MODE_FLAG_DMS;
+		}
 	}
 
 	/* convert back to drm mode, propagating the private info & flags */
